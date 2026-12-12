@@ -1,7 +1,7 @@
 import Foundation
 
-/// The shim keeps process-wide state: one XPC proxy, sandbox extension handles,
-/// and a lazily built inode map. Two grants in flight at once were the source of
+/// The shim keeps process-wide state: one XPC connection, sandbox extension handles,
+/// and the carrier/inode caches. Two grants in flight at once were the source of
 /// the traps, so every shim entry point goes through this one serial queue.
 enum ShimRunner {
     private static let queue = DispatchQueue(label: "hotd0g.shim", qos: .userInitiated)

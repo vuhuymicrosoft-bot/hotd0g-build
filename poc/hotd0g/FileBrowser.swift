@@ -229,8 +229,8 @@ struct FileBrowserView: View {
 /// LocalStorage inode for everything else (Library).
 private func browseGrant(_ path: String) -> GrantInfo {
     // A consumed extension is process-wide and never released, so a second grant
-    // for the same path is pure loss — one XPC round trip, and for Library a
-    // possible re-entry into the inode sweep. Only the writable flag is re-stat'd.
+    // for the same path is pure loss: an XPC round trip, and for a deep Library path
+    // a walk down the inode tree. Only the writable flag is re-stat'd.
     if let cached = ShimCache.grants[path] {
         let st = hd_status(path) as? [String: Any] ?? [:]
         let writable = st["writable"] as? Bool ?? cached.writable

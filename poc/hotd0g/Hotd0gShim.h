@@ -31,7 +31,7 @@
 void hd_set_logger(void (^log)(NSString *line));
 
 NSDictionary *hd_connect(void);
-NSDictionary *hd_grant(NSString *path);         // the bug: resolve a caller bookmark -> scope
+NSDictionary *hd_grant(NSString *path);         // M7C10 ladder: photos -> fid -> plain, verified openable
 
 NSDictionary *hd_status(NSString *path);
 NSDictionary *hd_list(NSString *path);
@@ -39,8 +39,8 @@ NSDictionary *hd_read(NSString *path, unsigned long long offset, unsigned long l
 
 NSDictionary *hd_identity(void);
 
-NSDictionary *hd_fid_grant(NSString *path);     // LocalStorage route, fid=<inode>
-NSDictionary *hd_photos_grant(NSString *path);  // PhotosFileProvider route, relative traversal
+NSDictionary *hd_fid_grant(NSString *path);     // same ladder; kept for callers that expect the LocalStorage route
+NSDictionary *hd_photos_grant(NSString *path);  // same ladder; kept for callers that expect the Photos route
 NSDictionary *hd_diag(void);                    // run every grant precondition, report each
 
 #endif /* Hotd0gShim_h */
