@@ -52,6 +52,24 @@ struct ContentView: View {
                         .disabled(path.isEmpty)
                 }
 
+                Section("File Browser") {
+                    NavigationLink {
+                        FileBrowserView(startPath: "/private/var/mobile/Containers/Data/Application")
+                    } label: {
+                        Label("App Containers", systemImage: "folder")
+                    }
+                    NavigationLink {
+                        FileBrowserView(startPath: "/private/var/mobile/Media")
+                    } label: {
+                        Label("Media", systemImage: "photo.on.rectangle")
+                    }
+                    NavigationLink {
+                        FileBrowserView(startPath: "/private/var/mobile/Library")
+                    } label: {
+                        Label("Library", systemImage: "books.vertical")
+                    }
+                }
+
                 Section("Identity") {
                     Button("Show app identity (unentitled)") { showIdentity() }
                 }
