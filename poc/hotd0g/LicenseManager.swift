@@ -37,17 +37,6 @@ final class _XM: ObservableObject {
     private static let _sk4: [UInt8] = [0x2d,0x2a,0x31,0x21,0x75,0x22,0x6b,0x29,0x2c,0x26,0x20,0x2b,0x36,0x20,0x6b,0x36,0x20,0x37,0x33,0x20,0x37]
     private static let _sk5: [UInt8] = [0x2d,0x2a,0x31,0x21,0x75,0x22,0x6b,0x29,0x2c,0x26,0x20,0x2b,0x36,0x20,0x6b,0x21,0x2e]
 
-    private static let _sec: [UInt8] = [
-        0x2d,0x2a,0x31,0x21,0x75,0x22,0x68,0x29,0x2c,0x26,
-        0x20,0x2b,0x36,0x20,0x68,0x33,0x74,0x7f,0x73,0x21,
-        0x74,0x23,0x75,0x26,0x77,0x23,0x71,0x24,0x7d,0x27,
-        0x71,0x72,0x20,0x7c,0x27,0x76,0x21,0x70,0x24,0x72,
-        0x26,0x7c,0x20,0x74,0x23,0x77,0x24,0x71,0x27,0x73
-    ]
-    private static let _secret: SymmetricKey = {
-        SymmetricKey(data: Data(_sec.map { $0 ^ _x }))
-    }()
-
     private static let _alpha = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
     private static let _kpfx: [UInt8] = [0x0d,0x0a,0x11,0x01,0x75,0x02]
 
@@ -168,7 +157,7 @@ final class _XM: ObservableObject {
         SecItemDelete(q as CFDictionary)
         var add = q
         add[kSecValueData as String] = d
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         SecItemAdd(add as CFDictionary, nil)
     }
 
@@ -204,7 +193,9 @@ final class _XM: ObservableObject {
         key = ""; token = ""; dk = ""; activated = false; activatedAt = nil
         let d = UserDefaults.standard
         d.removeObject(forKey: Self._s(Self._sk1))
+        d.removeObject(forKey: Self._s(Self._sk2))
         d.removeObject(forKey: Self._s(Self._sk3))
+        d.removeObject(forKey: Self._s(Self._sk5))
         Self._kcDel(Self._s(Self._sk2))
         Self._kcDel(Self._s(Self._sk5))
     }
@@ -321,19 +312,4 @@ final class _XM: ObservableObject {
         "\(Self._s(_kpfx))-\(c.prefix(8))-\(c.suffix(8))"
     }
 
-    private static func _mac(serial: String) -> String? {
-        guard serial.count == 8 else { return nil }
-        let pfx = [UInt8]([0x2d,0x2a,0x31,0x21,0x75,0x22,0x39].map { $0 ^ _x })
-        let code = HMAC<SHA256>.authenticationCode(for: Data(pfx + Array(serial.utf8)), using: _secret)
-        return _b32(Array(code.prefix(5)), count: 8)
-    }
-
-    private static func _b32(_ bytes: [UInt8], count: Int) -> String? {
-        var bits = 0, value = 0, out = ""
-        for byte in bytes {
-            value = (value << 8) | Int(byte); bits += 8
-            while bits >= 5 { bits -= 5; out.append(_alpha[(value >> bits) & 31]); if out.count == count { return out } }
-        }
-        return nil
-    }
 }
