@@ -3322,29 +3322,11 @@ NSDictionary *hd_diag(void) {
             [lines addObject:[NSString stringWithFormat:@"forge identity — %@",
                               ForgeProbeLine(bm, origFPID, recType)]];
 
-        // fid next: a Photos probe that the daemon rejects can wedge that provider, so
-        // the route the grant actually needs must run before the Photos experiments.
-        // `fid=` is interpreted in the LocalStorage provider's own namespace, and st_ino
-        // is provably not it (0x2f kills the daemon). The carrier bookmark's 0x2012
-        // record is the object ID CFBookmark itself uses, so validate that namespace on
-        // our own Documents first, then ask for Library by the same ID class.
-        NSString *lib = @"/private/var/mobile/Library";
+        // `fid=` names items by st_ino in the LocalStorage provider's namespace. Our own
+        // Documents proves the route still works with the current carrier; Library's 47
+        // was answered with 4101 in the last build, because Library is not an item any
+        // provider owns. Keep the Documents line as a canary.
         NSString *docs = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents"];
-        uint32_t idType = 0;
-        NSData *idRec = BMRecordFor(bm, 0x2012, &idType);
-        uint64_t docID = 0;
-        if (idRec.length >= 8) memcpy(&docID, idRec.bytes, sizeof(docID));
-        NSString *docLine = @"no 0x2012 record";
-        if (docID) {
-            docLine = FidProbeLine(bm, FPIDMake(blob, @"com.apple.FileProvider.LocalStorage",
-                                                @"", [NSString stringWithFormat:@"fid=%llu",
-                                                     (unsigned long long)docID]), recType);
-            [lines addObject:[NSString stringWithFormat:
-                @"forge LocalStorage fid=%llu (docs 0x2012, type 0x%x) — %@",
-                (unsigned long long)docID, idType, docLine]];
-        } else {
-            [lines addObject:docLine];
-        }
         struct stat dst = {0};
         if (lstat(docs.fileSystemRepresentation, &dst) == 0 && dst.st_ino > 0)
             [lines addObject:[NSString stringWithFormat:
@@ -3354,36 +3336,6 @@ NSDictionary *hd_diag(void) {
                                           @"", [NSString stringWithFormat:@"fid=%llu",
                                                (unsigned long long)dst.st_ino]), recType)]];
 
-        // Ask for Library with the object ID getattrlist reports. The Documents probes
-        // above tell us which namespace the provider accepts; a mismatch there is worth
-        // one Library attempt anyway, because provider item tables are per-path.
-        NSDictionary *libIDs = HDProbeFileID(lib);
-        if (libIDs[@"file_id"]) {
-            unsigned long long libID = [libIDs[@"file_id"] unsignedLongLongValue];
-            NSString *libLine = FidProbeLine(bm, FPIDMake(blob, @"com.apple.FileProvider.LocalStorage",
-                                                          @"", [NSString stringWithFormat:@"fid=%llu", libID]),
-                                             recType);
-            [lines addObject:[NSString stringWithFormat:
-                @"forge LocalStorage fid=%llu (Library file_id, st_ino %@) — %@",
-                libID, libIDs[@"st_ino"] ?: @"-", libLine]];
-            if ([libLine hasPrefix:@"ok,"]) {
-                for (NSString *sub in @[@"Preferences", @"SMS", @"Mobile Documents"]) {
-                    NSString *p = [lib stringByAppendingPathComponent:sub];
-                    NSDictionary *ids = HDProbeFileID(p);
-                    if (!ids[@"file_id"]) continue;
-                    unsigned long long sid = [ids[@"file_id"] unsignedLongLongValue];
-                    [lines addObject:[NSString stringWithFormat:
-                        @"forge LocalStorage fid=%llu (Library/%@) — %@", sid, sub,
-                        FidProbeLine(bm, FPIDMake(blob, @"com.apple.FileProvider.LocalStorage",
-                                                  @"", [NSString stringWithFormat:@"fid=%llu", sid]),
-                                     recType)]];
-                }
-            }
-        } else {
-            [lines addObject:[NSString stringWithFormat:@"Library file_id unavailable — errno %@",
-                              libIDs[@"file_id_errno"] ?: @"-"]];
-        }
-
         if (cprov.length && citem.length)
             [lines addObject:[NSString stringWithFormat:@"forge provider-only — %@",
                               ForgeProbeLine(bm, FPIDMake(blob, @"com.apple.mobileslideshow.PhotosFileProvider",
@@ -3391,6 +3343,15 @@ NSDictionary *hd_diag(void) {
         [lines addObject:[NSString stringWithFormat:@"forge photos Media — %@",
                           ForgeProbeLine(bm, FPIDMake(blob, @"com.apple.mobileslideshow.PhotosFileProvider",
                                                        @"", @"../../../../../Media"), recType)]];
+        // CloudDocs is the carrier now, so its provider can be asked for forged items
+        // too. Its root resolves to com~apple~CloudDocs; if relative items are accepted,
+        // climbing out names Mobile Documents and then Library itself.
+        for (NSString *item in @[@"..", @"../..", @"../../.."]) {
+            [lines addObject:[NSString stringWithFormat:@"forge CloudDocs %@ — %@", item,
+                              FidProbeLine(bm, FPIDMake(blob,
+                                  @"com.apple.CloudDocs.MobileDocumentsFileProvider", @"", item),
+                                             recType)]];
+        }
         // Home and Library-via-Media were answered on 15.8.4: both kill the provider, so
         // they are not repeated here.
     }
