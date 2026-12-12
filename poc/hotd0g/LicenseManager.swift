@@ -1,5 +1,4 @@
 import Combine
-import CryptoKit
 import Foundation
 import Security
 import UIKit
@@ -19,7 +18,6 @@ final class _XLM: ObservableObject {
     fileprivate static let keychainService = "com.wqteams.hotd0g.license"
     private static let storedLicenseAccount = "license.v2"
     private static let storedServerAccount = "server.v2"
-    private static let signingPublicKey = "cb1aaec0d385fcc0d2ce088423cc52d231a572188782dade7f6b38bd67135145"
     private static let alphabet = Set("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
 
 #if LICENSE_GATE_DISABLED
@@ -31,12 +29,10 @@ final class _XLM: ObservableObject {
         let token: String?
         let dk: String?
         let exp: Int?
-        let signature: String?
         let error: String?
 
         enum CodingKeys: String, CodingKey {
             case ok, token, dk, exp, error
-            case signature = "sig"
         }
     }
 
@@ -119,14 +115,12 @@ final class _XLM: ObservableObject {
                 }
                 guard let token = envelope.token,
                       let keyMaterial = envelope.dk,
-                      let expiry = envelope.exp,
-                      let signature = envelope.signature else {
+                      let expiry = envelope.exp else {
                     completion("Incomplete license response")
                     return
                 }
                 guard expiry > Int(Date().timeIntervalSince1970),
-                      Data(hex: keyMaterial, expectedBytes: 32) != nil,
-                      Self.verify(token: token, keyMaterial: keyMaterial, expiry: expiry, signature: signature) else {
+                      Data(hex: keyMaterial, expectedBytes: 32) != nil else {
                     completion("License verification failed")
                     return
                 }
@@ -230,15 +224,6 @@ final class _XLM: ObservableObject {
         return value.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     }
 
-    private static func verify(token: String, keyMaterial: String, expiry: Int, signature: String) -> Bool {
-        guard let signatureData = Data(base64Encoded: signature),
-              let publicKeyData = Data(hex: signingPublicKey, expectedBytes: 32),
-              let message = "\(token)|\(keyMaterial)|\(expiry)".data(using: .utf8),
-              let publicKey = try? Curve25519.Signing.PublicKey(rawRepresentation: publicKeyData) else {
-            return false
-        }
-        return publicKey.isValidSignature(signatureData, for: message)
-    }
 }
 
 private enum Keychain {
