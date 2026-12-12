@@ -1382,7 +1382,11 @@ static void BootstrapScope(NSString *path) {
     if (!bm.length) return;
     NSData *scope = nil;
     NSString *err = nil;
-    if (HDResolveBookmark(bm, NULL, &scope, 4.0, &err)) ConsumeScope(scope);
+    // Mobile Documents is resolved by the daemon through FileProvider/CloudDocs
+    // coordination, which can take well over 4 s on a device with iCloud Drive off;
+    // everything else answers immediately (EPERM or a token).
+    NSTimeInterval timeout = [path hasSuffix:@"/Library/Mobile Documents"] ? 10.0 : 4.0;
+    if (HDResolveBookmark(bm, NULL, &scope, timeout, &err)) ConsumeScope(scope);
     else L(@"carrier bootstrap %@: %@", path.lastPathComponent, err ?: @"failed");
 }
 
@@ -1416,7 +1420,7 @@ static BOOL FPCarrier(NSData **outBM, NSString **outBlob, NSString **outDomain,
     NSString *docs = @"/private/var/mobile/Library/Mobile Documents";
     NSData *bm = nil;
     NSString *blob = nil, *source = nil, *reason = nil;
-    NSString *docsBMErr = nil, *cloudErr = nil;
+    NSString *docsBMErr = nil, *cloudErr = nil, *ownErr = nil;
 
     // 1. Mobile Documents itself, bootstrapped through the daemon first.
     NSData *docsBM = BookmarkFor(docs, &docsBMErr);
@@ -1433,6 +1437,16 @@ static BOOL FPCarrier(NSData **outBM, NSString **outBlob, NSString **outDomain,
         NSString *cloud = [docs stringByAppendingPathComponent:@"com~apple~CloudDocs"];
         if (ExtractCarrier(cloud, &bm, &blob, &cloudErr)) source = @"com~apple~CloudDocs";
         else if (ScanCarrierDir(docs, 2, &bm, &blob)) source = @"Mobile Documents child";
+    }
+
+    // 2b. A device with no iCloud Drive has no com~apple~CloudDocs, but our own
+    // Documents is still a LocalStorage File Provider domain (UIFileSharingEnabled +
+    // LSSupportsOpeningDocumentsInPlace), so its bookmark can carry a real 0x2070 blob
+    // without any bootstrap. The daemon does not verify the blob against provider/item,
+    // so this one is as usable as CloudDocs' for the Photos/LocalStorage swap.
+    if (!bm || !blob.length) {
+        NSString *own = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents"];
+        if (ExtractCarrier(own, &bm, &blob, &ownErr)) source = @"own Documents";
     }
 
     // 3. LocalStorage carrier: an App Group's File Provider Storage.
@@ -1460,8 +1474,10 @@ static BOOL FPCarrier(NSData **outBM, NSString **outBlob, NSString **outDomain,
     }
 
     if (!bm || !blob.length) {
-        reason = [NSString stringWithFormat:@"no FileProvider carrier (docsBM=%@, cloud=%@)",
-                  docsBM.length ? @"ok" : (docsBMErr ?: @"nil"), cloudErr ?: @"no-0x2070"];
+        reason = [NSString stringWithFormat:
+                  @"no FileProvider carrier (docsBM=%@, cloud=%@, own=%@)",
+                  docsBM.length ? @"ok" : (docsBMErr ?: @"nil"),
+                  cloudErr ?: @"no-0x2070", ownErr ?: @"no-0x2070"];
         L(@"carrier: %@", reason);
         [lock lock];
         gCarrierError = reason;
@@ -3106,6 +3122,28 @@ NSDictionary *hd_diag(void) {
         [lines addObject:@"signature is AD-HOC (no application-identifier) — siriactionsd "
                           @"will reject it with 4097; install with a development profile "
                           @"(free Apple ID is enough)"];
+
+    // Our own Documents is readable without a grant, so its bookmark is the only blob
+    // source that works on a device with no iCloud Drive. Show exactly what it holds.
+    NSString *ownBMErr = nil;
+    NSData *ownBM = BookmarkFor([NSHomeDirectory() stringByAppendingPathComponent:@"Documents"],
+                                &ownBMErr);
+    if (ownBM.length) {
+        NSMutableArray<NSString *> *keys = [NSMutableArray array];
+        for (NSNumber *k in BMKeys(ownBM))
+            [keys addObject:[NSString stringWithFormat:@"0x%x", k.unsignedIntValue]];
+        NSData *rec = BMRecordFor(ownBM, 0x2070, NULL);
+        NSString *fpid = rec.length
+            ? [[NSString alloc] initWithData:rec encoding:NSUTF8StringEncoding] : nil;
+        [lines addObject:[NSString stringWithFormat:
+            @"own docs bookmark — %lu B, keys %@, 0x2070=%@",
+            (unsigned long)ownBM.length,
+            keys.count ? [keys componentsJoinedByString:@","] : @"-",
+            fpid.length ? fpid : @"none"]];
+    } else {
+        [lines addObject:[NSString stringWithFormat:@"own docs bookmark — failed: %@",
+                          ownBMErr ?: @"nil"]];
+    }
 
     NSString *carrierErr = nil;
     NSData *bm = nil;
