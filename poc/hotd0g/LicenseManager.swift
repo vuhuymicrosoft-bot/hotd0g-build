@@ -1,263 +1,304 @@
+import Combine
 import CryptoKit
 import Foundation
 import Security
 import UIKit
 
+@MainActor
 final class _XLM: ObservableObject {
     static let shared = _XLM()
 
     @Published var serverURL = ""
-    @Published var activated = false
-    @Published var licenseKey = ""
-    @Published var token = ""
-    @Published var dk = ""
-    @Published var expiresAt: Date?
-    @Published var activatedAt: Date?
+    @Published private(set) var activated = false
+    @Published private(set) var licenseKey = ""
+    @Published private(set) var token = ""
+    @Published private(set) var dk = ""
+    @Published private(set) var expiresAt: Date?
+    @Published private(set) var activatedAt: Date?
 
-    private static let validChars = CharacterSet(charactersIn: "0123456789ABCDEFGHJKMNPQRSTVWXYZ")
-
-    // This key is part of the application trust anchor. The server must never
-    // be allowed to choose the key used to verify its own license response.
-    private static let signingPublicKeyHex =
-        "cb1aaec0d385fcc0d2ce088423cc52d231a572188782dade7f6b38bd67135145"
+    fileprivate static let keychainService = "com.wqteams.hotd0g.license"
+    private static let storedLicenseAccount = "license.v2"
+    private static let storedServerAccount = "server.v2"
+    private static let signingPublicKey = "cb1aaec0d385fcc0d2ce088423cc52d231a572188782dade7f6b38bd67135145"
+    private static let alphabet = Set("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
 
 #if LICENSE_GATE_DISABLED
-    // Debug-only fallback for the bundled test payload. Release builds do not
-    // compile this key and always require an activated license.
-    private static let debugPayloadKeyHex =
-        "810385985e6fb4a62dcb50e21e2b9fc70fbb74fff62014c7228b4e741e2b9189"
+    private static let debugPayloadKey = "810385985e6fb4a62dcb50e21e2b9fc70fbb74fff62014c7228b4e741e2b9189"
 #endif
 
+    private struct LicenseEnvelope: Decodable {
+        let ok: Bool
+        let token: String?
+        let dk: String?
+        let exp: Int?
+        let signature: String?
+        let error: String?
+
+        enum CodingKeys: String, CodingKey {
+            case ok, token, dk, exp, error
+            case signature = "sig"
+        }
+    }
+
+    private struct StoredLicense: Codable {
+        let key: String
+        let token: String
+        let dk: String
+        let expiresAt: Date
+        let activatedAt: Date
+    }
+
+    private init() {
+        serverURL = Keychain.read(Self.storedServerAccount) ?? ""
+        restoreLicense()
+    }
+
     var isExpired: Bool {
-        guard activated, let exp = expiresAt else { return false }
-        return Date() > exp
+        guard activated, let expiresAt else { return false }
+        return expiresAt <= Date()
     }
 
     var modeLabel: String { activated ? "OK" : "\u{2014}" }
 
-    private init() {
-        serverURL = kcGet("hd.server") ?? ""
-        licenseKey = kcGet("hd.key") ?? ""
-        token = kcGet("hd.token") ?? ""
-        dk = kcGet("hd.dk") ?? ""
-        if !token.isEmpty && !licenseKey.isEmpty && !dk.isEmpty,
-           let s = kcGet("hd.exp"),
-           let v = Double(s),
-           v > 0 {
-            activated = true
-            expiresAt = Date(timeIntervalSince1970: v)
-            if let s = kcGet("hd.at"), let v = Double(s) { activatedAt = Date(timeIntervalSince1970: v) }
-        }
+    func saveServer() {
+        Keychain.write(serverURL, account: Self.storedServerAccount)
     }
 
-    func saveServer() { kcSet(serverURL, "hd.server") }
-
-    // MARK: - Key canonicalization
-
-    private func canonicalize(_ raw: String) -> (formatted: String, error: String?) {
-        var canon = raw.uppercased().filter { $0.isLetter || $0.isNumber }
-        if canon.hasPrefix("HOTD0G") { canon = String(canon.dropFirst(6)) }
-        canon = canon.replacingOccurrences(of: "O", with: "0")
-            .replacingOccurrences(of: "I", with: "1")
-            .replacingOccurrences(of: "L", with: "1")
-            .replacingOccurrences(of: "U", with: "V")
-        guard canon.count == 16 else {
-            return ("", "Invalid key (\(canon.count) chars)")
+    func activate(key rawKey: String, completion: @escaping (String?) -> Void) {
+        guard let normalizedKey = Self.normalizeKey(rawKey) else {
+            completion("Invalid license key")
+            return
         }
-        let scalars = canon.unicodeScalars
-        for s in scalars {
-            guard Self.validChars.contains(s) else {
-                return ("", "Invalid character in key")
-            }
-        }
-        let formatted = "HOTD0G-\(canon.prefix(8))-\(canon.suffix(8))"
-        return (formatted, nil)
-    }
-
-    // MARK: - Activation
-
-    func activate(key: String, completion: @escaping (String?) -> Void) {
-        let (formatted, keyErr) = canonicalize(key)
-        if let keyErr = keyErr { completion(keyErr); return }
-
-        let base = resolveURL(serverURL)
-        guard !base.isEmpty, let url = URL(string: base + "/api/activate") else {
-            completion("Bad server URL"); return
+        guard let endpoint = Self.activationURL(from: serverURL) else {
+            completion("Invalid server URL")
+            return
         }
 
-        var rq = URLRequest(url: url)
-        rq.httpMethod = "POST"
-        rq.timeoutInterval = 20
-        rq.addValue("application/json", forHTTPHeaderField: "Content-Type")
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 20
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
 
-        let deviceID = UIDevice.current.identifierForVendor?.uuidString ?? "unknown"
-        let body: [String: String] = ["key": formatted, "device": deviceID, "app": "1.0"]
-        rq.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        let payload: [String: String] = [
+            "key": normalizedKey,
+            "device": UIDevice.current.identifierForVendor?.uuidString ?? "unknown",
+            "app": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else {
+            completion("Could not create activation request")
+            return
+        }
+        request.httpBody = body
 
-        URLSession.shared.dataTask(with: rq) { [weak self] data, resp, err in
-            DispatchQueue.main.async {
-                if let err = err {
-                    completion("Network: \(err.localizedDescription)"); return
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, transportError in
+            Task { @MainActor in
+                guard let self else {
+                    completion("Activation unavailable")
+                    return
                 }
-                guard let data = data else {
-                    completion("No data"); return
+                if let transportError {
+                    completion("Network error: \(transportError.localizedDescription)")
+                    return
                 }
-                guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                    let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                    let raw = String(data: data, encoding: .utf8) ?? "?"
-                    completion("Parse error (\(status)): \(raw.prefix(120))"); return
+                guard let data else {
+                    completion("Empty server response")
+                    return
                 }
-                guard let http = resp as? HTTPURLResponse,
-                      (200..<300).contains(http.statusCode) else {
-                    completion(json["error"] as? String ?? "Server unavailable"); return
+                guard let http = response as? HTTPURLResponse else {
+                    completion("Invalid server response")
+                    return
                 }
-                guard json["ok"] as? Bool == true else {
-                    completion(json["error"] as? String ?? "Server rejected"); return
+                guard let envelope = try? JSONDecoder().decode(LicenseEnvelope.self, from: data) else {
+                    completion("Invalid server response")
+                    return
                 }
-                guard let tk = json["token"] as? String, !tk.isEmpty,
-                      let dkVal = json["dk"] as? String, !dkVal.isEmpty else {
-                    completion("Missing token/dk"); return
+                guard (200..<300).contains(http.statusCode), envelope.ok else {
+                    completion(envelope.error ?? "License rejected")
+                    return
                 }
-                guard let expVal = json["exp"] as? Int, expVal > Int(Date().timeIntervalSince1970) else {
-                    completion("License response is expired"); return
+                guard let token = envelope.token,
+                      let keyMaterial = envelope.dk,
+                      let expiry = envelope.exp,
+                      let signature = envelope.signature else {
+                    completion("Incomplete license response")
+                    return
                 }
-                guard let sigB64 = json["sig"] as? String, !sigB64.isEmpty else {
-                    completion("License response is unsigned"); return
+                guard expiry > Int(Date().timeIntervalSince1970),
+                      Data(hex: keyMaterial, expectedBytes: 32) != nil,
+                      Self.verify(token: token, keyMaterial: keyMaterial, expiry: expiry, signature: signature) else {
+                    completion("License verification failed")
+                    return
                 }
 
-                let msg = "\(tk)|\(dkVal)|\(expVal)"
-                if let verifyErr = self?.verifySig(
-                    message: msg,
-                    sigBase64: sigB64,
-                    pubHex: Self.signingPublicKeyHex
-                ) {
-                    completion(verifyErr); return
+                let now = Date()
+                let license = StoredLicense(
+                    key: normalizedKey,
+                    token: token,
+                    dk: keyMaterial.lowercased(),
+                    expiresAt: Date(timeIntervalSince1970: TimeInterval(expiry)),
+                    activatedAt: now
+                )
+                guard self.persist(license) else {
+                    completion("Could not save license")
+                    return
                 }
-
-                self?.licenseKey = formatted
-                self?.token = tk
-                self?.dk = dkVal
-                self?.activated = true
-                self?.activatedAt = Date()
-                self?.expiresAt = Date(timeIntervalSince1970: Double(expVal))
-
-                self?.kcSet(formatted, "hd.key")
-                self?.kcSet(tk, "hd.token")
-                self?.kcSet(dkVal, "hd.dk")
-                self?.kcSet("\(Int(Date().timeIntervalSince1970))", "hd.at")
-                self?.kcSet("\(expVal)", "hd.exp")
-
+                self.apply(license)
                 completion(nil)
             }
         }.resume()
     }
 
     func deactivate() {
-        licenseKey = ""; token = ""; dk = ""
-        activated = false; activatedAt = nil; expiresAt = nil
-        for k in ["hd.key", "hd.token", "hd.dk", "hd.at", "hd.exp"] { kcDel(k) }
+        Keychain.remove(Self.storedLicenseAccount)
+        clearState()
     }
-
-    // MARK: - Payload key
 
     static func payloadKey() -> Data? {
-        #if LICENSE_GATE_DISABLED
-        let hex = shared.dk.isEmpty ? debugPayloadKeyHex : shared.dk
-        #else
-        let hex = shared.dk
-        #endif
-        guard hex.count == 64 else { return nil }
-        var out = [UInt8]()
-        var i = hex.startIndex
-        while i < hex.endIndex {
-            guard let j = hex.index(i, offsetBy: 2, limitedBy: hex.endIndex),
-                  let b = UInt8(hex[i..<j], radix: 16) else { return nil }
-            out.append(b)
-            i = j
-        }
-        guard out.count == 32 else { return nil }
-        return Data(out)
+#if LICENSE_GATE_DISABLED
+        let source = shared.dk.isEmpty ? debugPayloadKey : shared.dk
+#else
+        let source = shared.dk
+#endif
+        return Data(hex: source, expectedBytes: 32)
     }
 
-    // MARK: - Ed25519
-
-    private func verifySig(message: String, sigBase64: String, pubHex: String) -> String? {
-        guard let msgData = message.data(using: .utf8) else { return "sig: bad message" }
-        guard let sigData = Data(base64Encoded: sigBase64) else { return "sig: bad base64" }
-        let pubBytes = Self.hexToBytes(pubHex)
-        guard pubBytes.count == 32 else { return "sig: bad pubkey (\(pubBytes.count))" }
-        do {
-            let pubKey = try Curve25519.Signing.PublicKey(rawRepresentation: Data(pubBytes))
-            guard pubKey.isValidSignature(sigData, for: msgData) else { return "sig: verification failed" }
-            return nil
-        } catch {
-            return "sig: \(error.localizedDescription)"
-        }
+    func resolveURL(_ rawValue: String) -> String {
+        Self.decodeServerURL(rawValue)
     }
 
-    private static func hexToBytes(_ hex: String) -> [UInt8] {
-        var out = [UInt8]()
-        var i = hex.startIndex
-        while i < hex.endIndex {
-            guard let j = hex.index(i, offsetBy: 2, limitedBy: hex.endIndex),
-                  let b = UInt8(hex[i..<j], radix: 16) else { return [] }
-            out.append(b)
-            i = j
+    private func restoreLicense() {
+        guard let data = Keychain.readData(Self.storedLicenseAccount),
+              let license = try? JSONDecoder().decode(StoredLicense.self, from: data),
+              !license.key.isEmpty,
+              !license.token.isEmpty,
+              Data(hex: license.dk, expectedBytes: 32) != nil else {
+            return
         }
-        return out
+        apply(license)
     }
 
-    // MARK: - URL resolution
-
-    func resolveURL(_ raw: String) -> String {
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if s.hasPrefix("hd:") {
-            let payload = String(s.dropFirst(3))
-            let b64 = payload.replacingOccurrences(of: "-", with: "+")
-                .replacingOccurrences(of: "_", with: "/")
-            let pad = b64.count % 4
-            let padded = pad == 0 ? b64 : b64 + String(repeating: "=", count: 4 - pad)
-            if let data = Data(base64Encoded: padded) {
-                let sub = String(data.map { Character(UnicodeScalar($0 ^ 0x7B)) })
-                if !sub.isEmpty { s = "https://\(sub).trycloudflare.com" }
-            }
-        }
-        while s.hasSuffix("/") { s.removeLast() }
-        return s
+    private func persist(_ license: StoredLicense) -> Bool {
+        guard let data = try? JSONEncoder().encode(license) else { return false }
+        return Keychain.writeData(data, account: Self.storedLicenseAccount)
     }
 
-    // MARK: - Keychain
+    private func apply(_ license: StoredLicense) {
+        licenseKey = license.key
+        token = license.token
+        dk = license.dk
+        expiresAt = license.expiresAt
+        activatedAt = license.activatedAt
+        activated = true
+    }
 
-    private func kcSet(_ value: String, _ key: String) {
-        let d = value.data(using: .utf8) ?? Data()
-        let q: [String: Any] = [
+    private func clearState() {
+        activated = false
+        licenseKey = ""
+        token = ""
+        dk = ""
+        expiresAt = nil
+        activatedAt = nil
+    }
+
+    private static func normalizeKey(_ raw: String) -> String? {
+        var value = raw.uppercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        if value.hasPrefix("HOTD0G") { value.removeFirst(6) }
+        value = value.replacingOccurrences(of: "O", with: "0")
+            .replacingOccurrences(of: "I", with: "1")
+            .replacingOccurrences(of: "L", with: "1")
+            .replacingOccurrences(of: "U", with: "V")
+        guard value.count == 16, value.allSatisfy({ alphabet.contains($0) }) else { return nil }
+        return "HOTD0G-\(value.prefix(8))-\(value.suffix(8))"
+    }
+
+    private static func activationURL(from raw: String) -> URL? {
+        let base = decodeServerURL(raw).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return URL(string: base + "/api/activate")
+    }
+
+    private static func decodeServerURL(_ raw: String) -> String {
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value.hasPrefix("hd:") else { return value.trimmingCharacters(in: CharacterSet(charactersIn: "/")) }
+        let encoded = String(value.dropFirst(3))
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let padded = encoded + String(repeating: "=", count: (4 - encoded.count % 4) % 4)
+        guard let data = Data(base64Encoded: padded) else { return "" }
+        let host = String(decoding: data.map { $0 ^ 0x7B }, as: UTF8.self)
+        value = host.isEmpty ? "" : "https://\(host).trycloudflare.com"
+        return value.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
+    private static func verify(token: String, keyMaterial: String, expiry: Int, signature: String) -> Bool {
+        guard let signatureData = Data(base64Encoded: signature),
+              let publicKeyData = Data(hex: signingPublicKey, expectedBytes: 32),
+              let message = "\(token)|\(keyMaterial)|\(expiry)".data(using: .utf8),
+              let publicKey = try? Curve25519.Signing.PublicKey(rawRepresentation: publicKeyData) else {
+            return false
+        }
+        return publicKey.isValidSignature(signatureData, for: message)
+    }
+}
+
+private enum Keychain {
+    static func read(_ account: String) -> String? {
+        guard let data = readData(account) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func readData(_ account: String) -> Data? {
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query(account, returningData: true) as CFDictionary, &result)
+        guard status == errSecSuccess else { return nil }
+        return result as? Data
+    }
+
+    @discardableResult
+    static func write(_ value: String, account: String) -> Bool {
+        guard let data = value.data(using: .utf8) else { return false }
+        return writeData(data, account: account)
+    }
+
+    @discardableResult
+    static func writeData(_ data: Data, account: String) -> Bool {
+        let lookup = query(account)
+        SecItemDelete(lookup as CFDictionary)
+        var item = lookup
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+    }
+
+    static func remove(_ account: String) {
+        SecItemDelete(query(account) as CFDictionary)
+    }
+
+    private static func query(_ account: String, returningData: Bool = false) -> [String: Any] {
+        var value: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: key
+            kSecAttrService as String: _XLM.keychainService,
+            kSecAttrAccount as String: account
         ]
-        SecItemDelete(q as CFDictionary)
-        var add = q
-        add[kSecValueData as String] = d
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        SecItemAdd(add as CFDictionary, nil)
+        if returningData {
+            value[kSecReturnData as String] = true
+            value[kSecMatchLimit as String] = kSecMatchLimitOne
+        }
+        return value
     }
+}
 
-    private func kcGet(_ key: String) -> String? {
-        let q: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: key,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var ref: AnyObject?
-        guard SecItemCopyMatching(q as CFDictionary, &ref) == errSecSuccess,
-              let d = ref as? Data else { return nil }
-        return String(data: d, encoding: .utf8)
-    }
-
-    private func kcDel(_ key: String) {
-        SecItemDelete([
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: key
-        ] as CFDictionary)
+private extension Data {
+    init?(hex: String, expectedBytes: Int) {
+        guard hex.count == expectedBytes * 2 else { return nil }
+        var output = Data(capacity: expectedBytes)
+        var index = hex.startIndex
+        for _ in 0..<expectedBytes {
+            let next = hex.index(index, offsetBy: 2)
+            guard let byte = UInt8(hex[index..<next], radix: 16) else { return nil }
+            output.append(byte)
+            index = next
+        }
+        self = output
     }
 }
