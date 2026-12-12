@@ -70,20 +70,15 @@ struct _XV: View {
                     .background(Color(.systemGray6))
                     .cornerRadius(10)
 
-                Button(action: doActivate) {
-                    HStack {
-                        if gateLoading {
-                            ProgressView().tint(.white)
-                        }
-                        Text(gateLoading ? "Activating…" : "Activate")
-                            .fontWeight(.semibold)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(14)
-                    .background(gateLoading ? Color.gray : Color.blue)
-                    .foregroundColor(.white)
-                    .cornerRadius(10)
+                Button {
+                    doActivate()
+                } label: {
+                    Text(gateLoading ? "Activating…" : "Activate")
+                        .fontWeight(.semibold)
+                        .frame(maxWidth: .infinity)
                 }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
                 .disabled(gateLoading)
 
                 if !gateError.isEmpty {
