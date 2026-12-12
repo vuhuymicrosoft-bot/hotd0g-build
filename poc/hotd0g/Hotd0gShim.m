@@ -31,6 +31,7 @@
 #import <unistd.h>
 #import <errno.h>
 #import <limits.h>
+#import <objc/runtime.h>
 #import <fcntl.h>
 #import <sys/utsname.h>
 #import <sys/sysctl.h>
@@ -338,6 +339,48 @@ static NSLock *ConnectLock(void) {
     return l;
 }
 
+/// The daemon's NSXPC listener invalidates the whole connection when it receives a
+/// selector its exported interface does not declare — the client sees 4097/INTERRUPTED
+/// with no reply. So before using a selector as a harness control, ask the protocol.
+static BOOL ProtocolHasSelector(Protocol *p, SEL sel) {
+    if (!p) return NO;
+    for (int required = 1; required >= 0; required--) {
+        unsigned int n = 0;
+        struct objc_method_description *l =
+            protocol_copyMethodDescriptionList(p, required ? YES : NO, YES, &n);
+        BOOL found = NO;
+        if (l) {
+            for (unsigned i = 0; i < n; i++)
+                if (sel_isEqual(l[i].name, sel)) { found = YES; break; }
+            free(l);
+        }
+        if (found) return YES;
+    }
+    return NO;
+}
+
+static NSString *ProtocolSummary(void) {
+    Protocol *p = NSProtocolFromString(@"VCVoiceShortcutManagerXPCInterface");
+    if (!p) return @"absent";
+    unsigned int req = 0, opt = 0;
+    struct objc_method_description *r = protocol_copyMethodDescriptionList(p, YES, YES, &req);
+    struct objc_method_description *o = protocol_copyMethodDescriptionList(p, NO, YES, &opt);
+    NSString *rtype = @"-";
+    for (unsigned i = 0; r && i < req; i++) {
+        if (sel_isEqual(r[i].name, @selector(resolveBookmarkData:completion:)) && r[i].types) {
+            NSString *t = @(r[i].types);
+            rtype = t.length > 220 ? [[t substringToIndex:220] stringByAppendingString:@"..."] : t;
+        }
+    }
+    if (r) free(r);
+    if (o) free(o);
+    return [NSString stringWithFormat:@"required=%u optional=%u control=%d resolve=%d resolveTypes=%@",
+            req, opt,
+            ProtocolHasSelector(p, @selector(getVoiceShortcutsWithCompletion:)) ? 1 : 0,
+            ProtocolHasSelector(p, @selector(resolveBookmarkData:completion:)) ? 1 : 0,
+            rtype];
+}
+
 NSDictionary *hd_connect(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     NSLock *lock = ConnectLock();
@@ -397,6 +440,21 @@ NSDictionary *hd_connect(void) {
                    e.localizedDescription ?: @""]);
         L(@"proxy error: %@ %ld %@", e.domain, (long)e.code, e.localizedDescription);
     }];
+
+    // Never send a selector the daemon's exported interface does not declare: its
+    // NSXPC listener kills the connection for that, which reads as 4097/INTERRUPTED
+    // and made every later resolve time out on a dead channel. Only probe the control
+    // when the protocol we loaded actually declares it.
+    BOOL haveControl = real ? ProtocolHasSelector(real, @selector(getVoiceShortcutsWithCompletion:)) : YES;
+    if (!haveControl) {
+        ConnEvent(@"control selector absent from real protocol; skipping it");
+        L(@"CONTROL absent from VCVoiceShortcutManagerXPCInterface — going straight to resolve");
+        gConnReady = NO;
+        [lock unlock];
+        return @{ @"ok": @NO, @"protocolReal": @(real != nil),
+                  @"control": @"selector absent; connection kept for resolve",
+                  @"error": @"harness control not declared by the daemon protocol" };
+    }
 
     // Harness control first. If this does not reply, nothing below it means anything.
     __block NSNumber *count = nil;
@@ -1490,38 +1548,44 @@ static NSString *XPCProbe(NSString *service, BOOL sendPing) {
             sent ? 1 : 0];
 }
 
-/// A plain app-domain NSXPC connection is interrupted at resume on this device.
-/// Try the privileged variant (NSXPCConnectionPrivileged, 0x1000), which asks
-/// launchd for the system-domain port. Some daemons are only reachable that way.
-static NSString *ProbePrivilegedConnect(void) {
+/// Resolve a bookmark of our own Documents folder on a fresh connection, with no
+/// harness control call in front of it. This isolates the two ways the daemon can
+/// kill a connection: rejecting the NSXPC handshake, or invalidating it because a
+/// selector (the control) is not in its exported interface. options 0x1000 is
+/// NSXPCConnectionPrivileged.
+static NSString *ProbeResolveWithOptions(unsigned long options) {
+    NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,
+                                                          NSUserDomainMask, YES) firstObject];
+    NSData *bm = docs ? [[NSURL fileURLWithPath:docs] bookmarkDataWithOptions:0
+                                             includingResourceValuesForKeys:nil
+                                                              relativeToURL:nil error:NULL] : nil;
+    if (!bm.length) return @"no local bookmark";
     Class connCls = NSClassFromString(@"NSXPCConnection");
     if (!connCls) return @"NSXPCConnection absent";
     id conn = [[connCls alloc] performSelector:NSSelectorFromString(@"initWithMachServiceName:options:")
                                     withObject:@"com.apple.siri.VoiceShortcuts.xpc"
-                                    withObject:@(0x1000)];
+                                    withObject:@(options)];
     if (!conn) return @"create failed";
     Protocol *real = NSProtocolFromString(@"VCVoiceShortcutManagerXPCInterface");
     if (real) [conn setRemoteObjectInterface:[NSXPCInterface interfaceWithProtocol:real]];
     __block NSString *evt = nil;
     [conn setInterruptionHandler:^{ evt = @"interrupted"; }];
+    [conn setInvalidationHandler:^{ evt = @"invalidated"; }];
     [conn resume];
     id proxy = [conn remoteObjectProxyWithErrorHandler:^(NSError *e) {
         evt = [NSString stringWithFormat:@"proxy %@ %ld", e.domain, (long)e.code];
     }];
-    __block NSString *result = nil;
-    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-    [proxy getVoiceShortcutsWithCompletion:^(NSArray *s, NSError *e) {
-        result = e ? [NSString stringWithFormat:@"error %@ %ld", e.domain, (long)e.code]
-                   : [NSString stringWithFormat:@"%lu shortcuts", (unsigned long)s.count];
-        dispatch_semaphore_signal(sem);
-    }];
-    BOOL timeout = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW,
-                                                            8 * NSEC_PER_SEC)) != 0;
-    NSString *out = timeout ? [NSString stringWithFormat:@"no reply 8s (evt=%@)", evt ?: @"-"]
-                            : result;
+    NSString *u = nil, *err = nil;
+    NSData *sc = nil;
+    BOOL ok = ResolveOnceTimeoutOnProxy(proxy, bm, &u, &sc, &err, 8);
     [conn invalidate];
-    return out;
+    if (ok)
+        return [NSString stringWithFormat:@"token %luB url=%@", (unsigned long)sc.length, u ?: @"-"];
+    return [NSString stringWithFormat:@"failed: %@ (evt=%@)", err ?: @"?", evt ?: @"-"];
 }
+
+static NSString *ProbeDirectResolve(void) { return ProbeResolveWithOptions(0); }
+static NSString *ProbePrivilegedConnect(void) { return ProbeResolveWithOptions(0x1000); }
 
 #pragma mark - process + signature introspection
 
@@ -1659,6 +1723,8 @@ NSDictionary *hd_diag(void) {
     [lines addObject:[NSString stringWithFormat:@"connect ok=%@ protocol=%@ control=%@ error=%@",
                       c[@"ok"], c[@"protocolReal"], c[@"control"] ?: @"-", c[@"error"] ?: @"-"]];
     [lines addObject:[NSString stringWithFormat:@"dlopen: %@", gLoadSummary ?: @"not attempted"]];
+    [lines addObject:[NSString stringWithFormat:@"protocol: %@", ProtocolSummary()]];
+    [lines addObject:[NSString stringWithFormat:@"direct resolve (no control): %@", ProbeDirectResolve()]];
 
     NSArray<NSString *> *events = nil;
     @synchronized (ConnEventsLock()) { events = gConnEvents ? [gConnEvents copy] : nil; }
