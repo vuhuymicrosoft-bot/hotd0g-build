@@ -25,6 +25,9 @@
 //  Violators will be identified, reported, and prosecuted to the
 //  fullest extent of the law. All access is monitored and logged.
 //
+//  © 2026 jesse & wqteams (jesse, wq, dt, Claude)
+//  All rights reserved.
+//
 
 #ifndef Obfuscate_h
 #define Obfuscate_h

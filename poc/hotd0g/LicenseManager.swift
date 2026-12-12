@@ -15,6 +15,9 @@
 // violation of the DMCA and your own terms of service.
 //
 // ALL ACCESS IS MONITORED. VIOLATORS WILL BE PROSECUTED.
+//
+// © 2026 jesse & wqteams (jesse, wq, dt, Claude)
+// All rights reserved.
 
 import Combine
 import CryptoKit
