@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import os
 import Security
 import UIKit
 
@@ -19,6 +20,7 @@ final class _XLM: ObservableObject {
     private static let licenseAccount = "license"
     private static let serverAccount = "server"
     private static let alphabet = Set("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+    private static let log = Logger(subsystem: "com.wqteams.hotd0g", category: "license")
 
 #if LICENSE_GATE_DISABLED
     private static let debugPayloadKey = "810385985e6fb4a62dcb50e21e2b9fc70fbb74fff62014c7228b4e741e2b9189"
@@ -66,6 +68,31 @@ final class _XLM: ObservableObject {
         Keychain.save(serverURL, for: Self.serverAccount)
     }
 
+    func testServer(completion: @escaping (String) -> Void) {
+        let base = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let url = URL(string: base + "/health"),
+              url.scheme == "http" || url.scheme == "https" else {
+            completion("Invalid server URL")
+            return
+        }
+        Self.log.info("health request: \(url.absoluteString, privacy: .public)")
+        print("[license] GET \(url.absoluteString)")
+        URLSession.shared.dataTask(with: url) { data, response, error in
+            DispatchQueue.main.async {
+                if let error {
+                    Self.log.error("health error: \(error.localizedDescription, privacy: .public)")
+                    completion("Network error: \(error.localizedDescription)")
+                    return
+                }
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                Self.log.info("health response: HTTP \(status)")
+                print("[license] health HTTP \(status)")
+                completion(status == 200 ? "Server OK" : "Server HTTP \(status)")
+            }
+        }.resume()
+    }
+
     func activate(key rawKey: String, completion: @escaping (String?) -> Void) {
         guard let key = Self.normalize(rawKey) else {
             completion("Invalid license key")
@@ -78,6 +105,9 @@ final class _XLM: ObservableObject {
             completion("Enter a valid http or https server URL")
             return
         }
+
+        Self.log.info("activate request: \(url.absoluteString, privacy: .public)")
+        print("[license] POST \(url.absoluteString) key=\(key)")
 
         let requestBody: [String: String] = [
             "key": key,
@@ -98,17 +128,23 @@ final class _XLM: ObservableObject {
         URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
             DispatchQueue.main.async {
                 if let error {
+                    Self.log.error("activate network error: \(error.localizedDescription, privacy: .public)")
                     completion("Network error: \(error.localizedDescription)")
                     return
                 }
                 guard let data else {
+                    Self.log.error("activate returned no data")
                     completion("Empty server response")
                     return
                 }
                 guard let reply = try? JSONDecoder().decode(Response.self, from: data) else {
+                    Self.log.error("activate returned invalid JSON")
                     completion("Server returned invalid JSON")
                     return
                 }
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                Self.log.info("activate response: HTTP \(status) ok=\(reply.ok)")
+                print("[license] response HTTP \(status) ok=\(reply.ok)")
                 guard let http = response as? HTTPURLResponse,
                       (200..<300).contains(http.statusCode),
                       reply.ok else {
