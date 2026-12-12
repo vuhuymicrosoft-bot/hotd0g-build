@@ -23,6 +23,16 @@ struct FilePreview: Identifiable {
     let error: String?
 }
 
+/// What the resolveBookmarkData call handed back for this directory.
+struct GrantInfo {
+    let ok: Bool
+    let route: String
+    let detail: String
+    let tokenClass: String
+    let tokenBytes: Int
+    let writable: Bool
+}
+
 private let mediaRoot = "/private/var/mobile/Media"
 private let containersRoot = "/private/var/mobile/Containers"
 
@@ -34,14 +44,14 @@ struct FileBrowserView: View {
 
     @State private var entries: [BrowserEntry] = []
     @State private var loading = true
-    @State private var note = ""
+    @State private var grant: GrantInfo?
     @State private var errorText: String?
     @State private var preview: FilePreview?
     @State private var reloadToken = 0
 
     var body: some View {
         List {
-            Section {
+            Section("Grant") {
                 Text(startPath)
                     .font(.system(.caption, design: .monospaced))
                     .textSelection(.enabled)
@@ -50,10 +60,29 @@ struct FileBrowserView: View {
                         ProgressView()
                         Text("granting + listing…").foregroundStyle(.secondary)
                     }
-                } else if let errorText = errorText {
-                    Text(errorText).font(.footnote).foregroundStyle(.red)
-                } else if !note.isEmpty {
-                    Text(note).font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    if let g = grant {
+                        LabeledContent("Route", value: g.route)
+                        LabeledContent("Token") {
+                            Text(g.tokenClass)
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundStyle(g.tokenClass == "read-write" ? Color.green : Color.secondary)
+                        }
+                        LabeledContent("Writable") {
+                            Text(g.writable ? "yes" : "no")
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundStyle(g.writable ? Color.green : Color.orange)
+                        }
+                        LabeledContent("Token bytes", value: "\(g.tokenBytes)")
+                        if !g.detail.isEmpty {
+                            Text(g.detail)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if let errorText = errorText {
+                        Text(errorText).font(.footnote).foregroundStyle(.red)
+                    }
                 }
             }
 
@@ -124,8 +153,10 @@ struct FileBrowserView: View {
             Spacer(minLength: 4)
             if !entry.readable {
                 Image(systemName: "lock").font(.caption).foregroundStyle(.secondary)
-            } else if entry.writable {
-                Image(systemName: "pencil").font(.caption2).foregroundStyle(.secondary)
+            } else {
+                Text(entry.writable ? "RW" : "R")
+                    .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                    .foregroundStyle(entry.writable ? Color.green : Color.orange)
             }
         }
     }
@@ -135,13 +166,13 @@ struct FileBrowserView: View {
         loading = true
         errorText = nil
         entries = []
-        note = ""
+        grant = nil
         let path = startPath
 
-        let outcome = await Task.detached(priority: .userInitiated) { () -> (String?, String, [BrowserEntry]) in
-            let grant = browseGrant(path)
-            guard grant.ok else {
-                return ("Grant failed: \(grant.message)", grant.message, [])
+        let outcome = await Task.detached(priority: .userInitiated) { () -> (String?, GrantInfo, [BrowserEntry]) in
+            let g = browseGrant(path)
+            guard g.ok else {
+                return ("Grant failed", g, [])
             }
             let raw = hd_list(path) as? [String: Any] ?? [:]
             let ok = raw["ok"] as? Bool ?? false
@@ -159,12 +190,12 @@ struct FileBrowserView: View {
                     writable: e["writable"] as? Bool ?? false
                 )
             }
-            if !ok { return ("List failed: errno \(errno)", grant.message, list) }
-            return (nil, grant.message, list)
+            if !ok { return ("List failed: errno \(errno)", g, list) }
+            return (nil, g, list)
         }.value
 
         errorText = outcome.0
-        note = outcome.1
+        grant = outcome.1
         entries = outcome.2
         loading = false
     }
@@ -187,21 +218,32 @@ struct FileBrowserView: View {
 
 /// pick the route that can reach this path: Photos traversal for Media/Containers,
 /// LocalStorage inode for everything else (Library).
-private func browseGrant(_ path: String) -> (ok: Bool, message: String) {
+private func browseGrant(_ path: String) -> GrantInfo {
     let inMedia = path == mediaRoot || path.hasPrefix(mediaRoot + "/")
     let inContainers = path.hasPrefix(containersRoot + "/")
+    let route: String
+    let raw: [String: Any]
     if inMedia || inContainers {
-        let r = hd_photos_grant(path) as? [String: Any] ?? [:]
-        let ok = r["ok"] as? Bool ?? false
-        var msg = ok ? "photos: granted" : "photos: refused"
-        if let e = r["error"] as? String, !e.isEmpty { msg += " — \(e)" }
-        return (ok, msg)
+        route = "PhotosFileProvider"
+        raw = hd_photos_grant(path) as? [String: Any] ?? [:]
+    } else {
+        route = "LocalStorage fid"
+        raw = hd_fid_grant(path) as? [String: Any] ?? [:]
     }
-    let r = hd_fid_grant(path) as? [String: Any] ?? [:]
-    let ok = r["ok"] as? Bool ?? false
-    var msg = ok ? "fid: granted" : "fid: refused"
-    if let d = r["detail"] as? String, !d.isEmpty { msg += " — \(d)" }
-    return (ok, msg)
+    let ok = raw["ok"] as? Bool ?? false
+    let tokenClass = raw["tokenClass"] as? String ?? "none"
+    let tokenBytes = (raw["tokenBytes"] as? NSNumber)?.intValue ?? 0
+    var detail = (raw["error"] as? String) ?? (raw["detail"] as? String) ?? ""
+    if detail.isEmpty,
+       let openErr = (raw["afterOpenError"] as? NSNumber)?.intValue, openErr != 0 {
+        detail = "open errno \(openErr)"
+    }
+    // The token's class names what was issued; the stat after consuming it says
+    // what the process can actually do with the path right now.
+    let st = hd_status(path) as? [String: Any] ?? [:]
+    let writable = st["writable"] as? Bool ?? (raw["writable"] as? Bool ?? false)
+    return GrantInfo(ok: ok, route: route, detail: detail,
+                     tokenClass: tokenClass, tokenBytes: tokenBytes, writable: writable)
 }
 
 struct FilePreviewSheet: View {
