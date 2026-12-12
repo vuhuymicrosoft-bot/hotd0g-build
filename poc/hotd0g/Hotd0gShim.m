@@ -2393,6 +2393,51 @@ NSDictionary *hd_probe_forged_bookmark(NSString *target) {
             [attempts addObject:a];
         }
     }
+    // CFBookmark tracks the item by file ID, not by its path text: 0x2012 (8 B) is the
+    // file ID and 0x2013 (8 B) the volume it belongs to, while 0x2002/0x2005 are only a
+    // cached rendering of it. That is why every path edit above resolved straight back
+    // to Media: the ID still named Media. Point the ID at the target's inode instead.
+    uint64_t baseIno = 0, targetIno = 0, idRec = 0;
+    struct stat sb;
+    if (stat(base.fileSystemRepresentation, &sb) == 0) baseIno = (uint64_t)sb.st_ino;
+    if (stat(canonical.fileSystemRepresentation, &sb) == 0) targetIno = (uint64_t)sb.st_ino;
+    uint32_t idType = 0;
+    NSData *idData = BMRecordFor(bm, 0x2012, &idType);
+    if (idData.length >= 8) memcpy(&idRec, idData.bytes, sizeof(idRec));
+
+    if (targetIno) {
+        uint8_t le[8];
+        for (int i = 0; i < 8; i++) le[i] = (uint8_t)(targetIno >> (8 * i));
+        NSData *idBytes = [NSData dataWithBytes:le length:sizeof(le)];
+        NSString *idErr = nil;
+        NSData *withId = RebuildWithKey(bm, 0x2012, idBytes, idType ?: 0x0304, NO, &idErr);
+        if (!withId) {
+            [attempts addObject:@{ @"key": @(0x2012), @"candidate": @"file ID",
+                                   @"state": @"error", @"error": idErr ?: @"rebuild failed" }];
+        } else {
+            NSString *label = [NSString stringWithFormat:@"file ID 0x%llx", targetIno];
+            NSMutableDictionary *a = [AttemptBookmark(withId, canonical) mutableCopy];
+            a[@"key"] = @(0x2012);
+            a[@"candidate"] = label;
+            [attempts addObject:a];
+
+            NSData *withPath = RebuildWithKey(withId, 0x2002,
+                                              [relTarget dataUsingEncoding:NSUTF8StringEncoding],
+                                              0x0101, NO, nil);
+            NSString *url = [NSString stringWithFormat:@"file://%@/", canonical];
+            if (withPath)
+                withPath = RebuildWithKey(withPath, 0x2005,
+                                          [url dataUsingEncoding:NSUTF8StringEncoding],
+                                          0x0901, NO, nil);
+            if (withPath) {
+                NSMutableDictionary *b = [AttemptBookmark(withPath, canonical) mutableCopy];
+                b[@"key"] = @(0x2012);
+                b[@"candidate"] = [label stringByAppendingString:@" + path text"];
+                [attempts addObject:b];
+            }
+        }
+    }
+
     // Last resort: drop the file-ID arrays so resolution has to fall back to the path
     // text records, which this time are rewritten to the target.
     NSData *dropped = RebuildWithKey(bm, 0x1004, nil, 0, YES, nil);
@@ -2416,6 +2461,7 @@ NSDictionary *hd_probe_forged_bookmark(NSString *target) {
     return @{ @"ok": @(won), @"target": canonical, @"base": base,
               @"records": records, @"pathKeys": pathKeys,
               @"children": childrenDump, @"attempts": attempts,
+              @"idRecord": @(idRec), @"baseIno": @(baseIno), @"targetIno": @(targetIno),
               @"openableAfter": @(won),
               @"error": won ? @"" : @"no forged bookmark made the target openable" };
 }

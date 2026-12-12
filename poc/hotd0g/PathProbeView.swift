@@ -432,6 +432,12 @@ struct PathProbeView: View {
         if let base = dict["base"] as? String, !base.isEmpty {
             out += "base: \(base)\n\n"
         }
+        if let id = dict["idRecord"] as? NSNumber {
+            out += String(format: "file id: record 0x%llx · base ino 0x%llx · target ino 0x%llx\n\n",
+                          id.uint64Value,
+                          (dict["baseIno"] as? NSNumber)?.uint64Value ?? 0,
+                          (dict["targetIno"] as? NSNumber)?.uint64Value ?? 0)
+        }
         if let attempts = dict["attempts"] as? [[String: Any]], !attempts.isEmpty {
             out += "[attempts \(attempts.count)]\n"
             for a in attempts {
