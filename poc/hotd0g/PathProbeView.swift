@@ -14,6 +14,9 @@ struct PathProbeView: View {
     @State private var sweepHits: [[String: Any]] = []
     @State private var sweepError: String?
 
+    @State private var workaroundBusy = false
+    @State private var workaround: [String: Any] = [:]
+
     private static let presets = [
         "/private/var", "/private/var/root", "/private/var/db",
         "/private/var/containers", "/private/var/containers/Bundle",
@@ -56,6 +59,78 @@ struct PathProbeView: View {
             }
 
             if !result.isEmpty { resultSection }
+
+            Section("Workarounds for this path") {
+                Button {
+                    runWorkaround(.forged)
+                } label: {
+                    Label("Forge a bookmark to this path", systemImage: "bookmark")
+                }
+                .disabled(workaroundBusy || path.isEmpty)
+                Button {
+                    runWorkaround(.symlink)
+                } label: {
+                    Label("Symlink escape via Media", systemImage: "link")
+                }
+                .disabled(workaroundBusy || path.isEmpty)
+                if workaroundBusy {
+                    HStack(spacing: 8) { ProgressView(); Text("attempting…") }
+                }
+                if !workaround.isEmpty {
+                    Text(workaround.bool("ok") ? "unlocked" : "no luck")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(workaround.bool("ok") ? Color.green : Color.orange)
+                    if let e = workaround["error"] as? String, !e.isEmpty {
+                        Text(e).font(.caption2).foregroundStyle(.secondary)
+                    }
+                    if let attempts = workaround["attempts"] as? [[String: Any]] {
+                        ForEach(Array(attempts.enumerated()), id: \.offset) { _, a in
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("key \(text(a["key"])) · \(text(a["candidate"])) → \(text(a["state"]))")
+                                if a["targetOpenable"] != nil {
+                                    Text("target=\(yesNo(a["targetOpenable"])) resolved=\(yesNo(a["resolvedOpenable"]))")
+                                        .foregroundStyle(.secondary)
+                                }
+                                let detail = text(a["resolved"])
+                                if !detail.isEmpty {
+                                    Text(detail).foregroundStyle(.secondary).textSelection(.enabled)
+                                }
+                                let err = text(a["error"])
+                                if !err.isEmpty { Text(err).foregroundStyle(.red) }
+                            }
+                            .font(.caption2.monospaced())
+                        }
+                    }
+                    if let routes = workaround["routes"] as? [String: Any] {
+                        ForEach(["plain", "photos", "fid"], id: \.self) { key in
+                            if let r = routes[key] as? [String: Any] {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("\(key) → \(text(r["state"]))")
+                                    if !text(r["item"]).isEmpty {
+                                        Text("item \(text(r["item"]))").foregroundStyle(.secondary)
+                                    }
+                                    if !text(r["resolved"]).isEmpty {
+                                        Text("resolved \(text(r["resolved"]))")
+                                            .foregroundStyle(.secondary)
+                                            .textSelection(.enabled)
+                                    }
+                                    if r["targetOpenable"] != nil || r["linkOpenable"] != nil {
+                                        Text("target=\(yesNo(r["targetOpenable"])) link=\(yesNo(r["linkOpenable"]))")
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    if !text(r["tokenClass"]).isEmpty && text(r["tokenClass"]) != "none" {
+                                        Text("token \(text(r["tokenClass"])) · \(text(r["tokenBytes"]))B")
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    let err = text(r["error"])
+                                    if !err.isEmpty { Text(err).foregroundStyle(.red) }
+                                }
+                                .font(.caption2.monospaced())
+                            }
+                        }
+                    }
+                }
+            }
 
             Section("fid sweep") {
                 HStack {
@@ -190,6 +265,35 @@ struct PathProbeView: View {
             } else {
                 sweepError = r["error"] as? String ?? "sweep failed"
             }
+        }
+    }
+
+    private enum Kind { case forged, symlink }
+
+    private func runWorkaround(_ kind: Kind) {
+        guard !workaroundBusy else { return }
+        workaroundBusy = true
+        workaround = [:]
+        let target = path
+        Task { @MainActor in
+            workaround = await ShimRunner.run {
+                switch kind {
+                case .forged: return hd_probe_forged_bookmark(target) as? [String: Any] ?? [:]
+                case .symlink: return hd_probe_symlink(target) as? [String: Any] ?? [:]
+                }
+            }
+            workaroundBusy = false
+        }
+    }
+
+    private func text(_ v: Any?) -> String {
+        switch v {
+        case let s as String: return s
+        case let b as Bool: return b ? "yes" : "no"
+        case let n as NSNumber: return n.stringValue
+        case let a as [Any]: return a.map { text($0) }.joined(separator: ",")
+        case .none: return ""
+        default: return "\(v!)"
         }
     }
 }

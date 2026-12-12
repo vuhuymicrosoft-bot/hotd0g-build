@@ -63,6 +63,18 @@ NSDictionary *hd_probe_path(NSString *path);
 // maps what the local provider's namespace can name, not just the home root.
 NSDictionary *hd_fid_sweep(unsigned long long from, unsigned long long to);
 
+// Workarounds for paths outside the whitelist. Both are experiments that report what
+// they got; neither claims success unless the target is openable afterwards.
+// hd_bookmark_dump lists the TOC of a bookmark made for `path` (key, type, text) so a
+// forged path record can be aimed at the right one.
+NSDictionary *hd_bookmark_dump(NSString *path);
+// Rewrite the path record(s) of a bookmark made for the home root to name `target`,
+// resolve, consume, and report whether the target opened.
+NSDictionary *hd_probe_forged_bookmark(NSString *target);
+// Drop a symlink inside Media that points at `target`, then try it through the three
+// routes. The link is removed before returning.
+NSDictionary *hd_probe_symlink(NSString *target);
+
 NSDictionary *hd_diag(void);                    // run every grant precondition, report each
 
 #endif /* Hotd0gShim_h */

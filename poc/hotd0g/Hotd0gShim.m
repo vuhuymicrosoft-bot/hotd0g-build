@@ -1933,6 +1933,219 @@ NSDictionary *hd_fid_sweep(unsigned long long from, unsigned long long to) {
     return @{ @"ok": @YES, @"from": @(from), @"to": @(to), @"hits": hits };
 }
 
+#pragma mark - workarounds
+
+/// Every TOC key in a bookmark, in chain order. BMKeyOffset answers one key; forging
+/// needs to know them all before it can tell a path record from a volume record.
+static NSArray<NSNumber *> *BMKeys(NSData *bm) {
+    NSMutableArray<NSNumber *> *keys = [NSMutableArray array];
+    BOOL ok = YES;
+    uint32_t hdr = BMRead32(bm, 12, &ok);
+    if (!ok) return keys;
+    uint32_t tocOff = BMRead32(bm, hdr, &ok);
+    int guard = 0;
+    while (tocOff && ok && guard++ < 8) {
+        NSUInteger t = hdr + tocOff;
+        uint32_t next  = BMRead32(bm, t + 12, &ok);
+        uint32_t count = BMRead32(bm, t + 16, &ok);
+        if (!ok || count > 256) break;
+        for (uint32_t i = 0; i < count; i++) {
+            NSUInteger e = t + 20 + i * 12;
+            uint32_t k = BMRead32(bm, e, &ok);
+            if (!ok) break;
+            [keys addObject:@(k)];
+        }
+        tocOff = next;
+    }
+    return keys;
+}
+
+NSDictionary *hd_bookmark_dump(NSString *path) {
+    NSString *canonical = NormalizedPrivatePath(path);
+    if (!canonical.length) return @{ @"ok": @NO, @"error": @"need a path" };
+    NSString *err = nil;
+    NSData *bm = BookmarkFor(canonical, &err);
+    if (!bm.length) return @{ @"ok": @NO, @"error": err ?: @"bookmark failed" };
+    NSMutableArray *records = [NSMutableArray array];
+    for (NSNumber *k in BMKeys(bm)) {
+        uint32_t type = 0;
+        NSData *rec = BMRecordFor(bm, k.unsignedIntValue, &type);
+        if (!rec) continue;
+        NSString *text = [[NSString alloc] initWithData:rec encoding:NSUTF8StringEncoding];
+        [records addObject:@{ @"key": k, @"type": @(type), @"len": @(rec.length),
+                              @"text": text ?: @"",
+                              @"preview": TokenPreview(rec) }];
+    }
+    return @{ @"ok": @YES, @"path": canonical, @"bytes": @(bm.length), @"records": records };
+}
+
+/// Resolve, consume, and report — the shared verdict for every workaround attempt.
+static NSDictionary *AttemptBookmark(NSData *bm, NSString *target) {
+    if (!bm.length) return @{ @"state": @"error", @"error": @"no bookmark" };
+    NSString *resolved = nil, *err = nil;
+    NSData *scope = nil;
+    if (!HDResolveBookmark(bm, &resolved, &scope, 4.0, &err))
+        return @{ @"state": @"refused", @"resolved": resolved ?: @"",
+                  @"error": err ?: @"no token" };
+    int64_t handle = ConsumeScope(scope);
+    return @{ @"state": @"granted", @"resolved": resolved ?: @"",
+              @"tokenClass": TokenClass(scope), @"tokenBytes": @(scope.length),
+              @"handle": @(handle),
+              @"targetOpenable": @(VerifyOpenable(target)),
+              @"resolvedOpenable": @(resolved.length ? VerifyOpenable(resolved) : NO) };
+}
+
+NSDictionary *hd_probe_forged_bookmark(NSString *target) {
+    NSString *canonical = NormalizedPrivatePath(target);
+    if (!canonical.length || ![canonical hasPrefix:@"/"])
+        return @{ @"ok": @NO, @"error": @"need an absolute path" };
+    if ([NSThread isMainThread])
+        return @{ @"ok": @NO, @"error": @"probe must run off the main thread" };
+    if (!gConn || gConnDead) hd_connect();
+    if (!gConn) return @{ @"ok": @NO, @"error": @"not connected" };
+
+    NSString *base = @"/private/var/mobile";
+    if (!VerifyOpenable(base)) {
+        NSDictionary *g = HDGrantEngine(base);
+        if (![g[@"ok"] boolValue])
+            return @{ @"ok": @NO, @"stage": @"grant-base",
+                      @"error": g[@"error"] ?: @"home root not granted" };
+    }
+
+    NSString *bmErr = nil;
+    NSData *bm = BookmarkFor(base, &bmErr);
+    if (!bm.length) return @{ @"ok": @NO, @"error": bmErr ?: @"bookmark failed" };
+
+    NSMutableArray *records = [NSMutableArray array], *pathKeys = [NSMutableArray array];
+    for (NSNumber *k in BMKeys(bm)) {
+        uint32_t type = 0;
+        NSData *rec = BMRecordFor(bm, k.unsignedIntValue, &type);
+        if (!rec) continue;
+        NSString *text = [[NSString alloc] initWithData:rec encoding:NSUTF8StringEncoding];
+        [records addObject:@{ @"key": k, @"type": @(type), @"len": @(rec.length),
+                              @"text": text ?: @"", @"preview": TokenPreview(rec) }];
+        if (text.length && [text containsString:@"mobile"]) [pathKeys addObject:k];
+    }
+
+    // Bookmarks store the path relative to the volume root; try both spellings.
+    NSArray *candidates = @[[canonical substringFromIndex:1], canonical];
+    NSMutableArray *attempts = [NSMutableArray array];
+    for (NSNumber *k in pathKeys) {
+        for (NSString *cand in candidates) {
+            NSString *err = nil;
+            NSData *forged = RebuildWithKey(bm, k.unsignedIntValue,
+                                            [cand dataUsingEncoding:NSUTF8StringEncoding],
+                                            0x0101, NO, &err);
+            if (!forged) {
+                [attempts addObject:@{ @"key": k, @"candidate": cand,
+                                       @"state": @"error", @"error": err ?: @"rebuild failed" }];
+                continue;
+            }
+            NSMutableDictionary *a = [AttemptBookmark(forged, canonical) mutableCopy];
+            a[@"key"] = k;
+            a[@"candidate"] = cand;
+            [attempts addObject:a];
+        }
+    }
+    // A bookmark can carry the path twice (volume-relative and absolute); rewriting
+    // only one of them leaves the pair inconsistent, so try all of them at once.
+    if (pathKeys.count > 1) {
+        for (NSString *cand in candidates) {
+            NSData *cur = bm;
+            NSString *err = nil;
+            for (NSNumber *k in pathKeys) {
+                cur = RebuildWithKey(cur, k.unsignedIntValue,
+                                     [cand dataUsingEncoding:NSUTF8StringEncoding],
+                                     0x0101, NO, &err);
+                if (!cur) break;
+            }
+            if (!cur) {
+                [attempts addObject:@{ @"key": @(-1), @"candidate": cand,
+                                       @"state": @"error", @"error": err ?: @"rebuild failed" }];
+                continue;
+            }
+            NSMutableDictionary *a = [AttemptBookmark(cur, canonical) mutableCopy];
+            a[@"key"] = @(-1);   // every path record
+            a[@"candidate"] = cand;
+            [attempts addObject:a];
+        }
+    }
+
+    BOOL won = VerifyOpenable(canonical);
+    return @{ @"ok": @(won), @"target": canonical, @"base": base,
+              @"records": records, @"pathKeys": pathKeys, @"attempts": attempts,
+              @"openableAfter": @(won),
+              @"error": won ? @"" : @"no forged bookmark made the target openable" };
+}
+
+/// A symlink inside Media points outside the provider root. Resolution may follow it
+/// (NSURL bookmark resolution and the provider both normally do), and if it does, the
+/// wrapper names the target — which is the whole game. The link is always removed.
+NSDictionary *hd_probe_symlink(NSString *target) {
+    NSString *canonical = NormalizedPrivatePath(target);
+    if (!canonical.length || ![canonical hasPrefix:@"/"])
+        return @{ @"ok": @NO, @"error": @"need an absolute path" };
+    if ([NSThread isMainThread])
+        return @{ @"ok": @NO, @"error": @"probe must run off the main thread" };
+    if (!gConn || gConnDead) hd_connect();
+    if (!gConn) return @{ @"ok": @NO, @"error": @"not connected" };
+
+    NSString *media = @"/private/var/mobile/Media";
+    if (!VerifyOpenable(media)) {
+        NSDictionary *g = HDGrantEngine(media);
+        if (![g[@"ok"] boolValue])
+            return @{ @"ok": @NO, @"stage": @"grant-media",
+                      @"error": g[@"error"] ?: @"Media not granted" };
+    }
+
+    NSString *link = [media stringByAppendingFormat:@"/.hdprobe-%d", getpid()];
+    unlink(link.fileSystemRepresentation);
+    if (symlink(canonical.fileSystemRepresentation, link.fileSystemRepresentation) != 0)
+        return IOFailure(@"symlink", link, errno);
+
+    NSMutableDictionary *routes = [NSMutableDictionary dictionary];
+
+    NSString *bmErr = nil;
+    NSData *bm = BookmarkFor(link, &bmErr);
+    NSMutableDictionary *pl = bm.length
+        ? [AttemptBookmark(bm, canonical) mutableCopy]
+        : [@{ @"state": @"error", @"error": bmErr ?: @"bookmark failed" } mutableCopy];
+    pl[@"linkOpenable"] = @(VerifyOpenable(link));
+    routes[@"plain"] = pl;
+
+    NSString *item = [@"../../../../../Media"
+                      stringByAppendingString:[link substringFromIndex:media.length]];
+    NSMutableDictionary *ph =
+        [(ProbeProviderItem(@"com.apple.mobileslideshow.PhotosFileProvider", @"", item) ?: @{})
+         mutableCopy];
+    ph[@"item"] = item;
+    ph[@"targetOpenable"] = @(VerifyOpenable(canonical));
+    ph[@"linkOpenable"] = @(VerifyOpenable(link));
+    routes[@"photos"] = ph;
+
+    struct stat st = {0};
+    if (lstat(link.fileSystemRepresentation, &st) == 0 && st.st_ino > 0) {
+        NSMutableDictionary *fd =
+            [(ProbeProviderItem(@"com.apple.FileProvider.LocalStorage", @"",
+                                [NSString stringWithFormat:@"fid=%llu", (unsigned long long)st.st_ino])
+              ?: @{}) mutableCopy];
+        fd[@"fid"] = @((unsigned long long)st.st_ino);
+        fd[@"targetOpenable"] = @(VerifyOpenable(canonical));
+        fd[@"linkOpenable"] = @(VerifyOpenable(link));
+        routes[@"fid"] = fd;
+    } else {
+        routes[@"fid"] = @{ @"state": @"skip", @"error": @"cannot lstat the link" };
+    }
+
+    unlink(link.fileSystemRepresentation);
+
+    BOOL won = VerifyOpenable(canonical);
+    return @{ @"ok": @(won), @"target": canonical, @"link": link,
+              @"wasRemoved": @(access(link.fileSystemRepresentation, F_OK) != 0),
+              @"routes": routes, @"openableAfter": @(won),
+              @"error": won ? @"" : @"following the symlink did not unlock the target" };
+}
+
 #pragma mark - diagnostics
 
 extern mach_port_t bootstrap_port;
