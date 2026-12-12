@@ -41,6 +41,10 @@ struct _XV: View {
 
     // MARK: - gate (mandatory)
 
+    @State private var gateKey = ""
+    @State private var gateError = ""
+    @State private var gateLoading = false
+
     @ViewBuilder private var gateView: some View {
         VStack(spacing: 24) {
             Spacer()
@@ -49,9 +53,9 @@ struct _XV: View {
                 .foregroundColor(.secondary)
 
             VStack(spacing: 16) {
-                TextField("hd:…", text: $license.server)
+                TextField("hd:… or https://…", text: $license.server)
                     .textInputAutocapitalization(.never)
-                    .disableAutocorrection(true)
+                    .autocorrectionDisabled()
                     .keyboardType(.URL)
                     .font(.system(.body, design: .monospaced))
                     .padding(12)
@@ -60,21 +64,18 @@ struct _XV: View {
 
                 TextField("XXXXXXXX-XXXXXXXX", text: $gateKey)
                     .textInputAutocapitalization(.characters)
-                    .disableAutocorrection(true)
+                    .autocorrectionDisabled()
                     .font(.system(.body, design: .monospaced))
                     .padding(12)
                     .background(Color(.systemGray6))
                     .cornerRadius(10)
 
-                Button {
-                    gateActivate()
-                } label: {
+                Button(action: doActivate) {
                     HStack {
                         if gateLoading {
-                            ProgressView()
-                                .tint(.white)
+                            ProgressView().tint(.white)
                         }
-                        Text(gateLoading ? "..." : "→")
+                        Text(gateLoading ? "Activating…" : "Activate")
                             .fontWeight(.semibold)
                     }
                     .frame(maxWidth: .infinity)
@@ -83,7 +84,7 @@ struct _XV: View {
                     .foregroundColor(.white)
                     .cornerRadius(10)
                 }
-                .disabled(gateLoading)
+                .disabled(gateLoading || license.server.trimmingCharacters(in: .whitespaces).isEmpty || gateKey.trimmingCharacters(in: .whitespaces).isEmpty)
 
                 if !gateError.isEmpty {
                     Text(gateError)
@@ -97,27 +98,20 @@ struct _XV: View {
             Spacer()
             Spacer()
         }
+        .onTapGesture { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
     }
 
-    @State private var gateKey = ""
-    @State private var gateError = ""
-    @State private var gateLoading = false
-
-    private var canActivate: Bool {
-        !license.server.trimmingCharacters(in: .whitespaces).isEmpty &&
-        !gateKey.trimmingCharacters(in: .whitespaces).isEmpty
-    }
-
-    private func gateActivate() {
+    private func doActivate() {
         gateLoading = true
-        gateError = "connecting…"
-        Task { @MainActor in
-            if let err = await license.activate(gateKey) {
-                gateError = err
-            } else {
-                gateError = ""
+        gateError = ""
+        Task {
+            let result = await license.activate(gateKey)
+            await MainActor.run {
+                if let err = result {
+                    gateError = err
+                }
+                gateLoading = false
             }
-            gateLoading = false
         }
     }
 
