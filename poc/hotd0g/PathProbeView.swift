@@ -61,130 +61,7 @@ struct PathProbeView: View {
 
             if !result.isEmpty { resultSection }
 
-            Section("Workarounds for this path") {
-                Button {
-                    runWorkaround(.forged)
-                } label: {
-                    Label("Forge a bookmark to this path", systemImage: "bookmark")
-                }
-                .disabled(workaroundBusy || path.isEmpty)
-                Button {
-                    runWorkaround(.symlink)
-                } label: {
-                    Label("Symlink escape via Media", systemImage: "link")
-                }
-                .disabled(workaroundBusy || path.isEmpty)
-                if workaroundBusy {
-                    HStack(spacing: 8) { ProgressView(); Text("attempting…") }
-                }
-                if !workaround.isEmpty {
-                    Text(workaround.bool("ok") ? "unlocked" : "no luck")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(workaround.bool("ok") ? Color.green : Color.orange)
-                    if let e = workaround["error"] as? String, !e.isEmpty {
-                        Text(e).font(.caption2).foregroundStyle(.secondary)
-                    }
-                    if let url = reportURL {
-                        ShareLink(item: url) {
-                            Label("Share report (.txt)", systemImage: "square.and.arrow.up")
-                        }
-                        Text(url.lastPathComponent)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
-                    }
-                    if let records = workaround["records"] as? [[String: Any]], !records.isEmpty {
-                        DisclosureGroup("Bookmark records (\(records.count))") {
-                            ForEach(Array(records.enumerated()), id: \.offset) { _, rec in
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text("key \(hexKey(rec["key"])) · type \(hexType(rec["type"])) · \(text(rec["len"]))B")
-                                    let t = text(rec["text"])
-                                    if !t.isEmpty {
-                                        Text(t).textSelection(.enabled)
-                                    } else {
-                                        Text(text(rec["preview"])).foregroundStyle(.secondary)
-                                    }
-                                }
-                                .font(.caption2.monospaced())
-                            }
-                        }
-                    }
-                    if let keys = workaround["pathKeys"] as? [Any], !keys.isEmpty {
-                        Text("path records: \(keys.map { hexKey($0) }.joined(separator: " "))")
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
-                    }
-                    if let arrays = workaround["children"] as? [[String: Any]], !arrays.isEmpty {
-                        DisclosureGroup("Path component records (\(arrays.count))") {
-                            ForEach(Array(arrays.enumerated()), id: \.offset) { _, arr in
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text("array \(hexKey(arr["key"])) · off \(hexKey(arr["off"]))")
-                                        .foregroundStyle(.secondary)
-                                    for (i, c) in (arr["children"] as? [[String: Any]] ?? []).enumerated() {
-                                        VStack(alignment: .leading, spacing: 0) {
-                                            Text("[\(i)] off \(hexKey(c["off"])) · \(hexType(c["type"])) · \(text(c["len"]))B")
-                                                .foregroundStyle(.secondary)
-                                            let t = text(c["text"])
-                                            if !t.isEmpty {
-                                                Text(t).textSelection(.enabled)
-                                            } else {
-                                                Text(text(c["preview"]))
-                                            }
-                                        }
-                                    }
-                                }
-                                .font(.caption2.monospaced())
-                            }
-                        }
-                    }
-                    if let attempts = workaround["attempts"] as? [[String: Any]] {
-                        ForEach(Array(attempts.enumerated()), id: \.offset) { _, a in
-                            VStack(alignment: .leading, spacing: 1) {
-                                let child = (a["child"] as? NSNumber).map { " · child \(hexKey($0))" } ?? ""
-                                Text("key \(hexKey(a["key"]))\(child) · \(text(a["candidate"])) → \(text(a["state"]))")
-                                if a["targetOpenable"] != nil {
-                                    Text("target=\(yesNo(a["targetOpenable"])) resolved=\(yesNo(a["resolvedOpenable"]))")
-                                        .foregroundStyle(.secondary)
-                                }
-                                let detail = text(a["resolved"])
-                                if !detail.isEmpty {
-                                    Text(detail).foregroundStyle(.secondary).textSelection(.enabled)
-                                }
-                                let err = text(a["error"])
-                                if !err.isEmpty { Text(err).foregroundStyle(.red) }
-                            }
-                            .font(.caption2.monospaced())
-                        }
-                    }
-                    if let routes = workaround["routes"] as? [String: Any] {
-                        ForEach(["plain", "photos", "fid"], id: \.self) { key in
-                            if let r = routes[key] as? [String: Any] {
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text("\(key) → \(text(r["state"]))")
-                                    if !text(r["item"]).isEmpty {
-                                        Text("item \(text(r["item"]))").foregroundStyle(.secondary)
-                                    }
-                                    if !text(r["resolved"]).isEmpty {
-                                        Text("resolved \(text(r["resolved"]))")
-                                            .foregroundStyle(.secondary)
-                                            .textSelection(.enabled)
-                                    }
-                                    if r["targetOpenable"] != nil || r["linkOpenable"] != nil {
-                                        Text("target=\(yesNo(r["targetOpenable"])) link=\(yesNo(r["linkOpenable"]))")
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    if !text(r["tokenClass"]).isEmpty && text(r["tokenClass"]) != "none" {
-                                        Text("token \(text(r["tokenClass"])) · \(text(r["tokenBytes"]))B")
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    let err = text(r["error"])
-                                    if !err.isEmpty { Text(err).foregroundStyle(.red) }
-                                }
-                                .font(.caption2.monospaced())
-                            }
-                        }
-                    }
-                }
-            }
+            workaroundSection
 
             Section("fid sweep") {
                 HStack {
@@ -227,6 +104,184 @@ struct PathProbeView: View {
         }
         .navigationTitle("Path probe")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    @ViewBuilder
+    private var workaroundSection: some View {
+        Section("Workarounds for this path") {
+            Button {
+                runWorkaround(.forged)
+            } label: {
+                Label("Forge a bookmark to this path", systemImage: "bookmark")
+            }
+            .disabled(workaroundBusy || path.isEmpty)
+            Button {
+                runWorkaround(.symlink)
+            } label: {
+                Label("Symlink escape via Media", systemImage: "link")
+            }
+            .disabled(workaroundBusy || path.isEmpty)
+            if workaroundBusy {
+                HStack(spacing: 8) { ProgressView(); Text("attempting…") }
+            }
+            if !workaround.isEmpty {
+                workaroundSummary
+                workaroundRecords
+                workaroundChildren
+                workaroundAttempts
+                workaroundRoutes
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var workaroundSummary: some View {
+        Text(workaround.bool("ok") ? "unlocked" : "no luck")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(workaround.bool("ok") ? Color.green : Color.orange)
+        if let e = workaround["error"] as? String, !e.isEmpty {
+            Text(e).font(.caption2).foregroundStyle(.secondary)
+        }
+        if let url = reportURL {
+            ShareLink(item: url) {
+                Label("Share report (.txt)", systemImage: "square.and.arrow.up")
+            }
+            Text(url.lastPathComponent)
+                .font(.caption2.monospaced())
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var workaroundRecords: some View {
+        if let records = workaround["records"] as? [[String: Any]], !records.isEmpty {
+            DisclosureGroup("Bookmark records (\(records.count))") {
+                ForEach(Array(records.enumerated()), id: \.offset) { _, rec in
+                    recordRow(rec)
+                }
+            }
+        }
+        if let keys = workaround["pathKeys"] as? [Any], !keys.isEmpty {
+            Text("path records: \(keys.map { hexKey($0) }.joined(separator: " "))")
+                .font(.caption2.monospaced())
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func recordRow(_ rec: [String: Any]) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text("key \(hexKey(rec["key"])) · type \(hexType(rec["type"])) · \(text(rec["len"]))B")
+            let t = text(rec["text"])
+            if !t.isEmpty {
+                Text(t).textSelection(.enabled)
+            } else {
+                Text(text(rec["preview"])).foregroundStyle(.secondary)
+            }
+        }
+        .font(.caption2.monospaced())
+    }
+
+    @ViewBuilder
+    private var workaroundChildren: some View {
+        if let arrays = workaround["children"] as? [[String: Any]], !arrays.isEmpty {
+            DisclosureGroup("Path component records (\(arrays.count))") {
+                ForEach(Array(arrays.enumerated()), id: \.offset) { _, arr in
+                    childArrayRow(arr)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func childArrayRow(_ arr: [String: Any]) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text("array \(hexKey(arr["key"])) · off \(hexKey(arr["off"]))")
+                .foregroundStyle(.secondary)
+            ForEach(Array((arr["children"] as? [[String: Any]] ?? []).enumerated()), id: \.offset) { i, c in
+                childRow(i, c)
+            }
+        }
+        .font(.caption2.monospaced())
+    }
+
+    @ViewBuilder
+    private func childRow(_ i: Int, _ c: [String: Any]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("[\(i)] off \(hexKey(c["off"])) · \(hexType(c["type"])) · \(text(c["len"]))B")
+                .foregroundStyle(.secondary)
+            let t = text(c["text"])
+            if !t.isEmpty {
+                Text(t).textSelection(.enabled)
+            } else {
+                Text(text(c["preview"]))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var workaroundAttempts: some View {
+        if let attempts = workaround["attempts"] as? [[String: Any]] {
+            ForEach(Array(attempts.enumerated()), id: \.offset) { _, a in
+                attemptRow(a)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func attemptRow(_ a: [String: Any]) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            let child = (a["child"] as? NSNumber).map { " · child \(hexKey($0))" } ?? ""
+            Text("key \(hexKey(a["key"]))\(child) · \(text(a["candidate"])) → \(text(a["state"]))")
+            if a["targetOpenable"] != nil {
+                Text("target=\(yesNo(a["targetOpenable"])) resolved=\(yesNo(a["resolvedOpenable"]))")
+                    .foregroundStyle(.secondary)
+            }
+            let detail = text(a["resolved"])
+            if !detail.isEmpty {
+                Text(detail).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            let err = text(a["error"])
+            if !err.isEmpty { Text(err).foregroundStyle(.red) }
+        }
+        .font(.caption2.monospaced())
+    }
+
+    @ViewBuilder
+    private var workaroundRoutes: some View {
+        if let routes = workaround["routes"] as? [String: Any] {
+            ForEach(["plain", "photos", "fid"], id: \.self) { key in
+                if let r = routes[key] as? [String: Any] {
+                    workaroundRouteRow(key, r)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func workaroundRouteRow(_ key: String, _ r: [String: Any]) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text("\(key) → \(text(r["state"]))")
+            if !text(r["item"]).isEmpty {
+                Text("item \(text(r["item"]))").foregroundStyle(.secondary)
+            }
+            if !text(r["resolved"]).isEmpty {
+                Text("resolved \(text(r["resolved"]))")
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            if r["targetOpenable"] != nil || r["linkOpenable"] != nil {
+                Text("target=\(yesNo(r["targetOpenable"])) link=\(yesNo(r["linkOpenable"]))")
+                    .foregroundStyle(.secondary)
+            }
+            if !text(r["tokenClass"]).isEmpty && text(r["tokenClass"]) != "none" {
+                Text("token \(text(r["tokenClass"])) · \(text(r["tokenBytes"]))B")
+                    .foregroundStyle(.secondary)
+            }
+            let err = text(r["error"])
+            if !err.isEmpty { Text(err).foregroundStyle(.red) }
+        }
+        .font(.caption2.monospaced())
     }
 
     @ViewBuilder
