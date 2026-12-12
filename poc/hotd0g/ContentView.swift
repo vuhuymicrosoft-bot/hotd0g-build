@@ -78,11 +78,11 @@ struct _XV: View {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(14)
-                    .background(canActivate ? Color.accentColor : Color.gray)
+                    .background(gateLoading ? Color.gray : Color.accentColor)
                     .foregroundColor(.white)
                     .cornerRadius(10)
                 }
-                .disabled(!canActivate || gateLoading)
+                .disabled(gateLoading)
 
                 if !gateError.isEmpty {
                     Text(gateError)
