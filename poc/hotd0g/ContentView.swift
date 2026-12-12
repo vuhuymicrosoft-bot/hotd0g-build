@@ -71,10 +71,10 @@ struct _XV: View {
                 .font(.system(size: 16, weight: .semibold))
                 .padding(.horizontal, 22)
                 .padding(.vertical, 10)
-                .background(store.serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Color.gray : Color.blue)
+                .background(Color.blue)
                 .foregroundColor(.white)
                 .cornerRadius(10)
-                .disabled(gateLoading || store.serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(gateLoading)
 
                 if !serverCheck.isEmpty {
                     Text(serverCheck)
