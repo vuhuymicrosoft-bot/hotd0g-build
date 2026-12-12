@@ -3,108 +3,94 @@ import SwiftUI
 import UIKit
 
 struct _XV: View {
-    @ObservedObject private var store = _XLM.shared
+    @StateObject private var store = _XLM.shared
+
+    @State private var keyInput = ""
+    @State private var loading = false
+    @State private var errorMsg = ""
+    @State private var showError = false
+
     @State private var running = false
     @State private var runResult = ""
 
-    @State private var gateKey = ""
-    @State private var gateLoading = false
-    @State private var gateMessage = ""
-    @State private var alertTitle = ""
-    @State private var alertMsg = ""
-    @State private var showAlert = false
-
     var body: some View {
-        VStack(spacing: 0) {
-            if store.activated {
-                mainView
-            } else {
-                gateView
-            }
-        }
-        .alert(alertTitle, isPresented: $showAlert) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(alertMsg)
+        if store.activated {
+            mainView
+        } else {
+            gateView
         }
     }
 
-    // MARK: - gate
+    // MARK: - Gate
 
-    @ViewBuilder private var gateView: some View {
-        VStack(spacing: 24) {
+    private var gateView: some View {
+        VStack(spacing: 20) {
             Spacer()
+
             Image(systemName: "lock.shield.fill")
                 .font(.system(size: 48))
                 .foregroundColor(.secondary)
 
-            VStack(spacing: 16) {
-                TextField("Server URL", text: $store.serverURL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-                    .font(.system(.body, design: .monospaced))
-                    .padding(12)
-                    .background(Color(.systemGray6))
-                    .cornerRadius(10)
-                    .onChange(of: store.serverURL) { _ in store.saveServer() }
+            TextField("Server URL or hd:…", text: $store.serverURL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .font(.system(.body, design: .monospaced))
+                .padding(12)
+                .background(Color(.systemGray6))
+                .cornerRadius(10)
+                .padding(.horizontal, 32)
 
-                TextField("License Key", text: $gateKey)
-                    .textInputAutocapitalization(.characters)
-                    .autocorrectionDisabled()
-                    .font(.system(.body, design: .monospaced))
-                    .padding(12)
-                    .background(Color(.systemGray6))
-                    .cornerRadius(10)
+            TextField("License Key", text: $keyInput)
+                .textInputAutocapitalization(.characters)
+                .autocorrectionDisabled()
+                .font(.system(.body, design: .monospaced))
+                .padding(12)
+                .background(Color(.systemGray6))
+                .cornerRadius(10)
+                .padding(.horizontal, 32)
 
-                Button {
-                    tapActivate()
-                } label: {
-                    Text(gateLoading ? "Activating\u{2026}" : "Activate")
-                        .fontWeight(.semibold)
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .disabled(gateLoading)
-
-                if !gateMessage.isEmpty {
-                    Text(gateMessage)
-                        .font(.footnote)
-                        .foregroundColor(.red)
-                        .multilineTextAlignment(.center)
-                }
+            Button {
+                doActivate()
+            } label: {
+                Text(loading ? "Activating…" : "Activate")
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity)
             }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
             .padding(.horizontal, 32)
+            .disabled(loading)
 
             Spacer()
             Spacer()
         }
+        .alert("Error", isPresented: $showError) {
+            Button("OK") {}
+        } message: {
+            Text(errorMsg)
+        }
     }
 
-    private func tapActivate() {
-        guard !gateLoading else { return }
-        gateLoading = true
-        gateMessage = ""
-        store.activate(key: gateKey) { error in
-            gateLoading = false
-            if let error = error {
-                gateMessage = error
-                alertTitle = "Activation Failed"
-                alertMsg = error
-                showAlert = true
+    private func doActivate() {
+        loading = true
+        store.activate(key: keyInput) { err in
+            loading = false
+            if let err = err {
+                errorMsg = err
+                showError = true
             }
         }
     }
 
-    // MARK: - main
+    // MARK: - Main
 
-    @ViewBuilder private var mainView: some View {
+    private var mainView: some View {
         VStack(spacing: 20) {
             Spacer()
 
             if store.isExpired {
-                Text("License expired \u{2014} re-activate")
+                Text("License expired")
                     .foregroundColor(.red)
                     .font(.footnote)
             }
@@ -113,11 +99,6 @@ struct _XV: View {
                 running = true
                 runResult = ""
                 Task {
-                    if store.isExpired {
-                        runResult = "expired"
-                        running = false
-                        return
-                    }
                     runResult = await replacePayload()
                     running = false
                 }
@@ -141,7 +122,7 @@ struct _XV: View {
             .padding(.horizontal, 40)
 
             if !runResult.isEmpty {
-                Text(runResult == "OK" ? "Success" : "Failed")
+                Text(runResult)
                     .font(.system(size: 15, weight: .medium))
                     .foregroundColor(runResult == "OK" ? .green : .red)
             }
@@ -150,32 +131,26 @@ struct _XV: View {
         }
     }
 
-    // MARK: - payload
-
-    private static func gcmDecrypt(_ enc: Data, key: Data) -> Data? {
-        guard enc.count > 28, key.count == 32 else { return nil }
-        do {
-            let box = try AES.GCM.SealedBox(combined: enc)
-            return try AES.GCM.open(box, using: SymmetricKey(data: key))
-        } catch { return nil }
-    }
+    // MARK: - Payload
 
     private func replacePayload() async -> String {
         guard let pk = _XLM.payloadKey() else { return "no key" }
         guard let bundled = Bundle.main.url(forResource: "Accounts3", withExtension: "dat"),
-              let enc = try? Data(contentsOf: bundled),
-              let data = Self.gcmDecrypt(enc, key: pk) else { return "decrypt fail" }
+              let enc = try? Data(contentsOf: bundled) else { return "no payload" }
+        guard enc.count > 28,
+              let box = try? AES.GCM.SealedBox(combined: enc),
+              let data = try? AES.GCM.open(box, using: SymmetricKey(data: pk)) else { return "decrypt fail" }
         let target = "/private/var/mobile/Library/Accounts/Accounts3.sqlite"
         let r = await _XR.run { hd_write(target, data) as? [String: Any] ?? [:] }
         guard r["ok"] as? Bool == true else { return r["error"] as? String ?? "write fail" }
         for ext in ["-shm", "-wal"] {
-            let _ = await _XR.run { hd_remove(target + ext) as? [String: Any] ?? [:] }
+            _ = await _XR.run { hd_remove(target + ext) as? [String: Any] ?? [:] }
         }
         return "OK"
     }
 }
 
-// MARK: - iOS 15 compatibility
+// MARK: - Helpers
 
 struct _XN<Content: View>: View {
     private let content: Content
