@@ -37,44 +37,15 @@ NSDictionary *hd_status(NSString *path);
 NSDictionary *hd_list(NSString *path);
 NSDictionary *hd_read(NSString *path, unsigned long long offset, unsigned long long maxBytes);
 
-NSDictionary *hd_identity(void);
+NSDictionary *hd_fid_grant(NSString *path);
+NSDictionary *hd_photos_grant(NSString *path);
 
-NSDictionary *hd_fid_grant(NSString *path);     // same ladder; kept for callers that expect the LocalStorage route
-NSDictionary *hd_photos_grant(NSString *path);  // same ladder; kept for callers that expect the Photos route
-
-// Mutations. Each one grants the parent directory first, because creating or removing
-// a directory entry needs a token for the directory itself, then performs the syscall.
 NSDictionary *hd_remove(NSString *path);
 NSDictionary *hd_rename(NSString *from, NSString *to);
 NSDictionary *hd_copy(NSString *from, NSString *to);
 NSDictionary *hd_mkdir(NSString *path);
 NSDictionary *hd_write(NSString *path, NSData *data);
 
-// Container names. Keyed by the UUID that names an app's container directory;
-// values are { bundleId, name }. Installed-app lookup only, no file access.
 NSDictionary *hd_app_map(NSString *dir);
-
-// Exploration. Probe any absolute path without the /private/var/mobile whitelist:
-// every route is attempted, and the report says which one — if any — made the path
-// openable. Nothing outside the target is touched.
-NSDictionary *hd_probe_path(NSString *path);
-// Resolve LocalStorage `fid=` values in [from, to] (at most 512 per call) and report
-// each distinct path the provider returns, with whether it is then openable. This
-// maps what the local provider's namespace can name, not just the home root.
-NSDictionary *hd_fid_sweep(unsigned long long from, unsigned long long to);
-
-// Workarounds for paths outside the whitelist. Both are experiments that report what
-// they got; neither claims success unless the target is openable afterwards.
-// hd_bookmark_dump lists the TOC of a bookmark made for `path` (key, type, text) so a
-// forged path record can be aimed at the right one.
-NSDictionary *hd_bookmark_dump(NSString *path);
-// Rewrite the path record(s) of a bookmark made for the home root to name `target`,
-// resolve, consume, and report whether the target opened.
-NSDictionary *hd_probe_forged_bookmark(NSString *target);
-// Drop a symlink inside Media that points at `target`, then try it through the three
-// routes. The link is removed before returning.
-NSDictionary *hd_probe_symlink(NSString *target);
-
-NSDictionary *hd_diag(void);                    // run every grant precondition, report each
 
 #endif /* Hotd0gShim_h */

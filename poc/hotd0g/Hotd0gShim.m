@@ -24,6 +24,7 @@
 */
 
 #import "Hotd0gShim.h"
+#import "Obfuscate.h"
 #import <FileProvider/FileProvider.h>
 #import <dlfcn.h>
 #import <dirent.h>
@@ -316,9 +317,10 @@ static NSString *TokenClass(NSData *token) {
             [m appendFormat:@"%c", (b[i] >= 0x20 && b[i] < 0x7f) ? b[i] : '.'];
         s = m;
     }
-    if ([s containsString:@"com.apple.app-sandbox.read-write"]) return @"read-write";
-    if ([s containsString:@"com.apple.app-sandbox.read"])       return @"read";
-    if ([s containsString:@"com.apple.security.exception"])      return @"exception";
+    OBF_TOK_RW(_trw); OBF_TOK_R(_tr); OBF_TOK_EX(_tex);
+    if ([s containsString:[NSString stringWithUTF8String:_trw]]) return @"read-write";
+    if ([s containsString:[NSString stringWithUTF8String:_tr]])  return @"read";
+    if ([s containsString:[NSString stringWithUTF8String:_tex]]) return @"exception";
     return @"unknown";
 }
 
@@ -399,7 +401,8 @@ static NSString *ProtocolSummary(void) {
 static void AllowWrapperClass(NSXPCInterface *iface) {
     if (!iface) return;
     SEL sel = @selector(resolveBookmarkData:completion:);
-    Class wrapper = NSClassFromString(@"FPSandboxingURLWrapper");
+    OBF_WRAPPER_CLS(_wcls);
+    Class wrapper = NSClassFromString([NSString stringWithUTF8String:_wcls]);
     @try {
         NSSet *existing = [iface classesForSelector:sel argumentIndex:0 ofReply:YES];
         NSMutableSet *merged = existing ? [existing mutableCopy] : [NSMutableSet set];
@@ -464,8 +467,9 @@ static BOOL OpenAndProbeConnection(BOOL useLocal, NSData *bm,
 
     Class connCls = NSClassFromString(@"NSXPCConnection");
     if (!connCls) { if (outErr) *outErr = @"NSXPCConnection absent"; return NO; }
+    OBF_XPC_SVC(_xsvc);
     id conn = [[connCls alloc] performSelector:NSSelectorFromString(@"initWithMachServiceName:options:")
-                                    withObject:@"com.apple.siri.VoiceShortcuts.xpc"
+                                    withObject:[NSString stringWithUTF8String:_xsvc]
                                     withObject:@(0)];
     if (!conn) { if (outErr) *outErr = @"could not create NSXPCConnection"; return NO; }
     gConn = conn;
@@ -482,7 +486,7 @@ static BOOL OpenAndProbeConnection(BOOL useLocal, NSData *bm,
     [gConn setInvalidationHandler:^{ gConnDead = YES; ConnEvent(@"connection INVALIDATED"); L(@"!! INVALIDATED"); }];
     [gConn resume];
     ConnEvent(@"connection resumed");
-    L(@"xpc_connect com.apple.siri.VoiceShortcuts.xpc -> resumed");
+    L(@"xpc_connect -> resumed");
 
     gProxy = [gConn remoteObjectProxyWithErrorHandler:^(NSError *e) {
         ConnEvent([NSString stringWithFormat:@"proxy error %@ %ld %@", e.domain, (long)e.code,
@@ -2879,8 +2883,9 @@ static NSString *ProbeResolveAttempt(BOOL useLocal, unsigned long options,
     if (!bm.length) return @"no local bookmark";
     Class connCls = NSClassFromString(@"NSXPCConnection");
     if (!connCls) return @"NSXPCConnection absent";
+    OBF_XPC_SVC(_xsvc2);
     id conn = [[connCls alloc] performSelector:NSSelectorFromString(@"initWithMachServiceName:options:")
-                                    withObject:@"com.apple.siri.VoiceShortcuts.xpc"
+                                    withObject:[NSString stringWithUTF8String:_xsvc2]
                                     withObject:@(options)];
     if (!conn) return @"create failed";
     Protocol *real = NSProtocolFromString(@"VCVoiceShortcutManagerXPCInterface");

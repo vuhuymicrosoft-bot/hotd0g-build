@@ -30,8 +30,17 @@ final class LicenseManager: ObservableObject {
     private static let storageDateKey = "hotd0g.license.activatedAt"
     private static let storageServerKey = "hotd0g.license.server"
 
-    private static let secret = SymmetricKey(data: Data(
-        "hotd0g-license-v1:6d1f0c2f4a8b47e9b3d5a7c9e1f2a4b6".utf8))
+    private static let secret: SymmetricKey = {
+        let enc: [UInt8] = [
+            0x2d,0x2a,0x31,0x21,0x75,0x22,0x68,0x29,0x2c,0x26,
+            0x20,0x2b,0x36,0x20,0x68,0x33,0x74,0x7f,0x73,0x21,
+            0x74,0x23,0x75,0x26,0x77,0x23,0x71,0x24,0x7d,0x27,
+            0x71,0x72,0x20,0x7c,0x27,0x76,0x21,0x70,0x24,0x72,
+            0x26,0x7c,0x20,0x74,0x23,0x77,0x24,0x71,0x27,0x73
+        ]
+        let key: UInt8 = 0x45
+        return SymmetricKey(data: Data(enc.map { $0 ^ key }))
+    }()
     /// Crockford base32: no I, L, O, U.
     private static let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
 
@@ -262,8 +271,9 @@ final class LicenseManager: ObservableObject {
     /// HMAC-SHA256 over `"hotd0g|" + serial`.
     static func mac(serial: String) -> String? {
         guard serial.count == 8 else { return nil }
+        let pfx = [UInt8]([0x2d,0x2a,0x31,0x21,0x75,0x22,0x39].map { $0 ^ 0x45 })
         let code = HMAC<SHA256>.authenticationCode(
-            for: Data(("hotd0g|" + serial).utf8),
+            for: Data(pfx + Array(serial.utf8)),
             using: secret)
         return base32(Array(code.prefix(5)), count: 8)
     }
