@@ -68,6 +68,11 @@ struct ContentView: View {
                     } label: {
                         Label("Library", systemImage: "books.vertical")
                     }
+                    NavigationLink {
+                        DiagnosticsView()
+                    } label: {
+                        Label("Grant diagnostics", systemImage: "stethoscope")
+                    }
                 }
 
                 Section("Identity") {

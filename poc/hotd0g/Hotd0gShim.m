@@ -884,31 +884,79 @@ NSDictionary *hd_inode_sweep(unsigned long long maxInodes, double seconds) {
 
 /// A carrier bookmark plus the two identifier components we must reuse verbatim: the
 /// prefix (ignored by the daemon but structurally required) and a REAL domain UUID.
-static BOOL FPCarrier(NSData **outBM, NSString **outBlob, NSString **outDomain) {
-    static NSData *bm; static NSString *blob, *dom;
+///
+/// Success is cached forever; failure is NOT. The first attempt can lose a race with
+/// daemon startup (or with the connection itself), and caching that failure used to
+/// poison every later grant until the app was relaunched. A failed attempt is retried
+/// at most once every 3s so a broken carrier cannot turn each tap into an 8s stall.
+static NSData *gCarrierBM = nil;
+static NSString *gCarrierBlob = nil, *gCarrierDomain = nil, *gCarrierError = nil;
+static NSTimeInterval gCarrierFailedAt = 0;
+
+static NSLock *CarrierLock(void) {
+    static NSLock *l;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        hd_grant(@"/private/var/mobile/Library/Mobile Documents");
-        NSString *e = nil;
-        NSData *b = BookmarkFor(@"/private/var/mobile/Library/Mobile Documents/com~apple~CloudDocs", &e);
-        NSData *rec = BMRecordFor(b, 0x2070, NULL);
-        NSString *fpid = rec ? [[NSString alloc] initWithData:rec encoding:NSUTF8StringEncoding] : nil;
-        NSArray *p = [fpid componentsSeparatedByString:@"/"];
-        if (p.count >= 4) { bm = b; blob = p[1]; dom = p[3]; }
-    });
-    if (!bm) return NO;
+    dispatch_once(&once, ^{ l = [NSLock new]; });
+    return l;
+}
+
+static BOOL FPCarrier(NSData **outBM, NSString **outBlob, NSString **outDomain,
+                      NSString **outErr) {
+    NSLock *lock = CarrierLock();
+    [lock lock];
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (!gCarrierBM && (gCarrierFailedAt == 0 || now - gCarrierFailedAt > 3.0)) {
+        NSString *err = nil;
+        NSDictionary *gr = hd_grant(@"/private/var/mobile/Library/Mobile Documents");
+        if (![gr[@"ok"] boolValue]) {
+            err = [NSString stringWithFormat:@"grant Mobile Documents [%@]: %@",
+                   gr[@"stage"] ?: @"?", gr[@"error"] ?: @"?"];
+        } else {
+            NSData *b = BookmarkFor(@"/private/var/mobile/Library/Mobile Documents/com~apple~CloudDocs", &err);
+            NSData *rec = b.length ? BMRecordFor(b, 0x2070, NULL) : nil;
+            NSString *fpid = rec ? [[NSString alloc] initWithData:rec encoding:NSUTF8StringEncoding] : nil;
+            NSArray *p = [fpid componentsSeparatedByString:@"/"];
+            if (p.count >= 4) {
+                gCarrierBM = b;
+                gCarrierBlob = p[1];
+                gCarrierDomain = p[3];
+                gCarrierError = nil;
+            } else {
+                err = fpid.length
+                    ? [NSString stringWithFormat:@"carrier fpid shape: %@", fpid]
+                    : @"carrier bookmark has no fp identifier";
+            }
+        }
+        if (!gCarrierBM) {
+            gCarrierError = err ?: @"carrier unavailable";
+            gCarrierFailedAt = now;
+            L(@"carrier: %@", gCarrierError);
+        } else {
+            gCarrierFailedAt = 0;
+            L(@"carrier: ready (blob %lu B)", (unsigned long)gCarrierBlob.length);
+        }
+    }
+    NSData *bm = gCarrierBM;
+    NSString *blob = gCarrierBlob, *dom = gCarrierDomain, *err = gCarrierError;
+    [lock unlock];
+    if (!bm) {
+        if (outErr) *outErr = err ?: @"carrier unavailable";
+        return NO;
+    }
     if (outBM) *outBM = bm;
     if (outBlob) *outBlob = blob;
     if (outDomain) *outDomain = dom;
+    if (outErr) *outErr = nil;
     return YES;
 }
 
 
 static NSDictionary *ProbeProviderDomainTimeout(NSString *prov, NSString *domOverride,
                                                 NSString *item, NSTimeInterval timeout) {
-    NSData *bm; NSString *blob, *dom;
-    if (!FPCarrier(&bm, &blob, &dom))
-        return @{ @"provider": prov, @"state": @"error", @"error": @"no carrier bookmark" };
+    NSData *bm; NSString *blob, *dom, *carrierErr = nil;
+    if (!FPCarrier(&bm, &blob, &dom, &carrierErr))
+        return @{ @"provider": prov, @"state": @"error",
+                  @"error": [NSString stringWithFormat:@"no carrier: %@", carrierErr ?: @"?"] };
     // nil means "reuse the carrier domain"; an empty string is a real empty
     // domain and must serialize as `provider//item`. The old length check made
     // every intended empty-domain probe silently reuse CloudDocs' UUID.
@@ -1282,8 +1330,9 @@ NSDictionary *hd_photos_grant(NSString *path) {
     NSString *canonical = NormalizedPrivatePath([path stringByStandardizingPath]);
     if (!gProxy) hd_connect();
     NSData *carrier = nil;
-    NSString *blob = nil, *domain = nil;
-    if (!FPCarrier(&carrier, &blob, &domain)) return @{ @"ok": @NO, @"error": @"no carrier" };
+    NSString *blob = nil, *domain = nil, *carrierErr = nil;
+    if (!FPCarrier(&carrier, &blob, &domain, &carrierErr))
+        return @{ @"ok": @NO, @"error": [NSString stringWithFormat:@"no carrier: %@", carrierErr ?: @"?"] };
 
     // Containers is reached by climbing one level less than Media.
     NSString *item = nil;
@@ -1301,6 +1350,55 @@ NSDictionary *hd_photos_grant(NSString *path) {
     result[@"ok"] = @([result[@"state"] isEqualToString:@"wrapper"] &&
                       [result[@"urlMatches"] boolValue] && [result[@"afterOpenError"] intValue] == 0);
     return result;
+}
+
+#pragma mark - diagnostics
+
+/// One-shot report of every precondition the grant routes depend on. The UI shows
+/// these lines verbatim so a failure on a new iOS build says which step broke
+/// instead of the generic "grant failed".
+NSDictionary *hd_diag(void) {
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    NSDictionary *idn = hd_identity();
+    [lines addObject:[NSString stringWithFormat:@"device %@ — iOS %@ (%@)",
+                      idn[@"machine"], idn[@"os"], idn[@"build"]]];
+    [lines addObject:[NSString stringWithFormat:@"bundle %@ — uid %@ pid %@",
+                      idn[@"bundleID"], idn[@"uid"], idn[@"pid"]]];
+
+    NSDictionary *c = hd_connect();
+    [lines addObject:[NSString stringWithFormat:@"connect ok=%@ protocol=%@ control=%@ error=%@",
+                      c[@"ok"], c[@"protocolReal"], c[@"control"] ?: @"-", c[@"error"] ?: @"-"]];
+
+    NSString *carrierErr = nil;
+    NSData *bm = nil;
+    NSString *blob = nil, *dom = nil;
+    BOOL carrierOK = FPCarrier(&bm, &blob, &dom, &carrierErr);
+    if (carrierOK) {
+        [lines addObject:[NSString stringWithFormat:@"carrier ok — blob %lu B, domain %@",
+                          (unsigned long)blob.length, dom ?: @"-"]];
+    } else {
+        [lines addObject:[NSString stringWithFormat:@"carrier FAILED — %@", carrierErr ?: @"?"]];
+    }
+
+    NSDictionary *grant = hd_grant(@"/private/var/mobile/Library/Mobile Documents");
+    [lines addObject:[NSString stringWithFormat:@"grant Mobile Documents ok=%@ stage=%@ error=%@",
+                      grant[@"ok"], grant[@"stage"] ?: @"-", grant[@"error"] ?: @"-"]];
+
+    NSArray<NSString *> *roots = @[
+        @"/private/var/mobile/Media",
+        @"/private/var/mobile/Containers",
+        @"/private/var/mobile/Containers/Data/Application",
+        @"/private/var/mobile/Library",
+        @"/private/var/mobile/Library/Mobile Documents",
+        @"/private/var/mobile/Library/Mobile Documents/com~apple~CloudDocs",
+    ];
+    for (NSString *root in roots) {
+        NSDictionary *st = hd_status(root);
+        [lines addObject:[NSString stringWithFormat:@"stat %@ — exists=%@ readable=%@ writable=%@ errno=%@",
+                          root, st[@"exists"], st[@"readable"], st[@"writable"], st[@"errnoValue"]]];
+    }
+    for (NSString *line in lines) L(@"diag: %@", line);
+    return @{ @"ok": @YES, @"lines": lines, @"carrierOK": @(carrierOK) };
 }
 
 
