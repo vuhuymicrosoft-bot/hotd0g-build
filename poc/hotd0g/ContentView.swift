@@ -10,22 +10,17 @@ struct _XV: View {
     @State private var gateKey = ""
     @State private var gateLoading = false
     @State private var gateMessage = ""
-    @State private var serverCheck = "Ready"
     @State private var alertTitle = ""
     @State private var alertMsg = ""
     @State private var showAlert = false
 
     var body: some View {
         VStack(spacing: 0) {
-#if LICENSE_GATE_DISABLED
-            mainView
-#else
             if store.activated {
                 mainView
             } else {
                 gateView
             }
-#endif
         }
         .alert(alertTitle, isPresented: $showAlert) {
             Button("OK", role: .cancel) {}
@@ -62,40 +57,15 @@ struct _XV: View {
                     .background(Color(.systemGray6))
                     .cornerRadius(10)
 
-                Button(action: {
-                    print("[license] Test server tapped")
-                    serverCheck = "Checking..."
-                    store.testServer { result in
-                        serverCheck = result
-                    }
-                }) {
-                    Text("Test server")
-                }
-                .font(.system(size: 16, weight: .semibold))
-                .padding(.horizontal, 22)
-                .padding(.vertical, 10)
-                .background(Color.blue)
-                .foregroundColor(.white)
-                .cornerRadius(10)
-                .contentShape(Rectangle())
-                .buttonStyle(PlainButtonStyle())
-                .disabled(gateLoading)
-
-                Text(serverCheck)
-                    .font(.footnote)
-                    .foregroundColor(serverCheck == "Server OK" ? .green : .secondary)
-
                 Button {
                     tapActivate()
                 } label: {
                     Text(gateLoading ? "Activating\u{2026}" : "Activate")
                         .fontWeight(.semibold)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
                 }
-                .background(gateLoading ? Color.gray : Color.blue)
-                .foregroundColor(.white)
-                .cornerRadius(12)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
                 .disabled(gateLoading)
 
                 if !gateMessage.isEmpty {
