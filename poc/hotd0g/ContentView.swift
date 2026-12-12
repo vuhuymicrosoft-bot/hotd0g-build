@@ -135,7 +135,7 @@ struct _XV: View {
             .padding(.horizontal, 40)
 
             if !runResult.isEmpty {
-                Text(runResult)
+                Text(runResult == "OK" ? "Success" : "Failed")
                     .font(.system(size: 15, weight: .medium))
                     .foregroundColor(runResult == "OK" ? .green : .red)
             }
