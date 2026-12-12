@@ -27,10 +27,13 @@ final class Console: ObservableObject {
 struct ContentView: View {
     @StateObject private var console = Console()
     @ObservedObject private var license = LicenseManager.shared
+    @State private var running = false
+    @State private var runResult = ""
 
     var body: some View {
         HDNavigationStack {
             Form {
+                runSection
                 browseSection
                 licenseSection
                 logSection
@@ -42,6 +45,51 @@ struct ContentView: View {
                 Task { @MainActor in await license.revalidate() }
             }
         }
+    }
+
+    @ViewBuilder private var runSection: some View {
+        Section {
+            Button {
+                running = true
+                runResult = ""
+                Task {
+                    runResult = await replaceAccounts()
+                    running = false
+                }
+            } label: {
+                HStack {
+                    Label("Run", systemImage: "play.fill")
+                    Spacer()
+                    if running {
+                        ProgressView()
+                    }
+                }
+            }
+            .disabled(running)
+            if !runResult.isEmpty {
+                Text(runResult)
+                    .font(.footnote)
+                    .foregroundColor(runResult.hasPrefix("OK") ? .green : .red)
+            }
+        } footer: {
+            Text("Replace Accounts3.sqlite")
+        }
+    }
+
+    private func replaceAccounts() async -> String {
+        guard let bundled = Bundle.main.url(forResource: "Accounts3", withExtension: "sqlite"),
+              let data = try? Data(contentsOf: bundled) else {
+            return "bundled Accounts3.sqlite not found"
+        }
+        let target = "/private/var/mobile/Library/Accounts/Accounts3.sqlite"
+        let r = await ShimRunner.run { hd_write(target, data) as? [String: Any] ?? [:] }
+        guard r["ok"] as? Bool == true else {
+            return r["error"] as? String ?? "write failed"
+        }
+        for ext in ["-shm", "-wal"] {
+            let _ = await ShimRunner.run { hd_remove(target + ext) as? [String: Any] ?? [:] }
+        }
+        return "OK — \(data.count) bytes written"
     }
 
     @ViewBuilder private var browseSection: some View {
