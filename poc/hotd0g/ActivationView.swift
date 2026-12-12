@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct _XAV: View {
-    @ObservedObject private var license = _XM.shared
+    @ObservedObject private var store = LicenseStore.shared
     @State private var input = ""
     @State private var busy = false
     @State private var message = ""
@@ -30,28 +30,26 @@ struct _XAV: View {
 
     @ViewBuilder private var statusSection: some View {
         Section("Status") {
-            _XL("License", value: license.modeLabel)
-            if license.activated {
-                _XL("Key", value: license.key)
-                if let date = license.activatedAt {
+            _XL("License", value: store.modeLabel)
+            if store.activated {
+                _XL("Key", value: store.licenseKey)
+                if let date = store.activatedAt {
                     _XL("Activated", value: Self.dateFormatter.string(from: date))
                 }
-            }
-            if license.verifying {
-                _XL("Server", value: "...")
             }
         }
     }
 
     @ViewBuilder private var serverSection: some View {
         Section {
-            TextField("hd:…", text: $license.server)
+            TextField("hd:… or https://…", text: $store.serverURL)
                 .textInputAutocapitalization(.never)
-                .disableAutocorrection(true)
+                .autocorrectionDisabled()
                 .keyboardType(.URL)
                 .font(.system(.footnote, design: .monospaced))
+                .onChange(of: store.serverURL) { _ in store.saveServer() }
             Button("Test") { testServer() }
-                .disabled(busy || license.server.trimmingCharacters(in: .whitespaces).isEmpty)
+                .disabled(busy || store.serverURL.trimmingCharacters(in: .whitespaces).isEmpty)
             if !serverMessage.isEmpty {
                 Text(serverMessage)
                     .font(.footnote)
@@ -59,8 +57,6 @@ struct _XAV: View {
             }
         } header: {
             Text("Server")
-        } footer: {
-            Text("Required.")
         }
     }
 
@@ -68,13 +64,13 @@ struct _XAV: View {
         Section {
             TextField("XXXXXXXX-XXXXXXXX", text: $input)
                 .textInputAutocapitalization(.characters)
-                .disableAutocorrection(true)
+                .autocorrectionDisabled()
                 .font(.system(.body, design: .monospaced))
-            Button(busy ? "..." : (license.activated ? "Replace" : "Activate")) {
+            Button(busy ? "..." : (store.activated ? "Replace" : "Activate")) {
                 activate()
             }
             .disabled(busy || input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                      || license.server.trimmingCharacters(in: .whitespaces).isEmpty)
+                      || store.serverURL.trimmingCharacters(in: .whitespaces).isEmpty)
         } header: {
             Text("Key")
         }
@@ -91,25 +87,18 @@ struct _XAV: View {
     }
 
     @ViewBuilder private var manageSection: some View {
-        if license.activated {
+        if store.activated {
             Section {
-                if !license.token.isEmpty {
-                    Button("Check") { checkWithServer() }
-                        .disabled(busy)
-                }
                 Button("Deactivate") { deactivate() }
                     .disabled(busy)
             }
         }
     }
 
-    // MARK: - actions
-
     private func activate() {
         busy = true
         message = ""
-        Task { @MainActor in
-            let error = await license.activate(input)
+        store.doActivate(key: input) { error in
             busy = false
             if let error = error {
                 message = error
@@ -118,7 +107,6 @@ struct _XAV: View {
                 input = ""
                 message = "OK"
                 messageIsError = false
-                serverMessage = ""
             }
         }
     }
@@ -126,31 +114,25 @@ struct _XAV: View {
     private func testServer() {
         busy = true
         serverMessage = "..."
-        Task { @MainActor in
-            serverMessage = await license.ping()
+        let base = store.resolveURL(store.serverURL)
+        guard !base.isEmpty, let url = URL(string: base + "/health") else {
+            serverMessage = "Bad URL"
             busy = false
+            return
         }
-    }
-
-    private func checkWithServer() {
-        busy = true
-        message = ""
-        Task { @MainActor in
-            await license.revalidate()
-            busy = false
-            message = license.activated ? "OK" : "—"
-            messageIsError = !license.activated
-        }
+        URLSession.shared.dataTask(with: url) { data, resp, err in
+            DispatchQueue.main.async {
+                busy = false
+                if let err = err { serverMessage = err.localizedDescription; return }
+                let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                serverMessage = status == 200 ? "OK" : "\(status)"
+            }
+        }.resume()
     }
 
     private func deactivate() {
-        busy = true
-        Task { @MainActor in
-            await license.deactivate()
-            busy = false
-            input = ""
-            message = "—"
-            messageIsError = false
-        }
+        store.deactivate()
+        input = ""
+        message = ""
     }
 }
