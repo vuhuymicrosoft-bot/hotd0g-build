@@ -1490,6 +1490,39 @@ static NSString *XPCProbe(NSString *service, BOOL sendPing) {
             sent ? 1 : 0];
 }
 
+/// A plain app-domain NSXPC connection is interrupted at resume on this device.
+/// Try the privileged variant (NSXPCConnectionPrivileged, 0x1000), which asks
+/// launchd for the system-domain port. Some daemons are only reachable that way.
+static NSString *ProbePrivilegedConnect(void) {
+    Class connCls = NSClassFromString(@"NSXPCConnection");
+    if (!connCls) return @"NSXPCConnection absent";
+    id conn = [[connCls alloc] performSelector:NSSelectorFromString(@"initWithMachServiceName:options:")
+                                    withObject:@"com.apple.siri.VoiceShortcuts.xpc"
+                                    withObject:@(0x1000)];
+    if (!conn) return @"create failed";
+    Protocol *real = NSProtocolFromString(@"VCVoiceShortcutManagerXPCInterface");
+    if (real) [conn setRemoteObjectInterface:[NSXPCInterface interfaceWithProtocol:real]];
+    __block NSString *evt = nil;
+    [conn setInterruptionHandler:^{ evt = @"interrupted"; }];
+    [conn resume];
+    id proxy = [conn remoteObjectProxyWithErrorHandler:^(NSError *e) {
+        evt = [NSString stringWithFormat:@"proxy %@ %ld", e.domain, (long)e.code];
+    }];
+    __block NSString *result = nil;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    [proxy getVoiceShortcutsWithCompletion:^(NSArray *s, NSError *e) {
+        result = e ? [NSString stringWithFormat:@"error %@ %ld", e.domain, (long)e.code]
+                   : [NSString stringWithFormat:@"%lu shortcuts", (unsigned long)s.count];
+        dispatch_semaphore_signal(sem);
+    }];
+    BOOL timeout = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW,
+                                                            8 * NSEC_PER_SEC)) != 0;
+    NSString *out = timeout ? [NSString stringWithFormat:@"no reply 8s (evt=%@)", evt ?: @"-"]
+                            : result;
+    [conn invalidate];
+    return out;
+}
+
 #pragma mark - process + signature introspection
 
 /// libproc is private; resolve it at runtime. proc_listallpids returning >0 tells us
@@ -1662,6 +1695,7 @@ NSDictionary *hd_diag(void) {
     NSDictionary *c2 = hd_connect();
     [lines addObject:[NSString stringWithFormat:@"reconnect after probes: ok=%@ control=%@ error=%@",
                       c2[@"ok"], c2[@"control"] ?: @"-", c2[@"error"] ?: @"-"]];
+    [lines addObject:[NSString stringWithFormat:@"privileged connect: %@", ProbePrivilegedConnect()]];
 
     // Names exactly as the daemon's launchd jobs declare them.
     NSArray<NSString *> *plists = @[
@@ -1681,6 +1715,26 @@ NSDictionary *hd_diag(void) {
                           [pl lastPathComponent],
                           args.count ? [args componentsJoinedByString:@" "] : @"-",
                           d[@"RequireEntitlement"] ?: @"-", d[@"UserName"] ?: @"-"]];
+        // Every scalar key matters here: KeepAlive/RunAtLoad/LaunchOnlyOnce/
+        // EnablePressuredExit/ThrottleInterval decide whether launchd will spawn the
+        // daemon for a client at all, and MachServices entries can carry ResetAtClose.
+        NSMutableArray<NSString *> *kv = [NSMutableArray array];
+        for (NSString *k in [d.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+            id v = d[k];
+            if ([k isEqualToString:@"MachServices"] && [v isKindOfClass:[NSDictionary class]]) {
+                for (NSString *svc in [v allKeys]) {
+                    id opts = v[svc];
+                    if ([opts isKindOfClass:[NSDictionary class]] && [opts count])
+                        [kv addObject:[NSString stringWithFormat:@"%@=%@", svc, opts]];
+                    else
+                        [kv addObject:svc];
+                }
+            } else if ([v isKindOfClass:[NSString class]] || [v isKindOfClass:[NSNumber class]]) {
+                [kv addObject:[NSString stringWithFormat:@"%@=%@", k, v]];
+            }
+        }
+        [lines addObject:[NSString stringWithFormat:@"plist keys %@ — %@",
+                          [pl lastPathComponent], [kv componentsJoinedByString:@" "]]];
         if (!daemonPath) daemonPath = args.count ? args[0] : (d[@"Program"] ?: nil);
     }
     if (!daemonPath) daemonPath = @"/usr/libexec/siriactionsd";
