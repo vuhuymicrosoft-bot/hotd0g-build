@@ -38,7 +38,7 @@ struct ContentView: View {
                 }
 
                 Section("Connect") {
-                    Button("Connect to VoiceShortcuts.xpc") { connect() }
+                    Button("Connect to VoiceShortcuts.xpc") { Task { await connect() } }
                 }
 
                 Section("Reach") {
@@ -100,37 +100,50 @@ struct ContentView: View {
 
     // MARK: - actions
 
-    func connect() {
-        let r = asDict(hd_connect())
+    @MainActor
+    func connect() async {
+        let r = await ShimRunner.run { asDict(hd_connect()) }
         connected = r.bool("ok")
         console.append("connect: ok=\(connected) control=\(r["control"] ?? "?")")
     }
 
     func reachPhotos() {
-        if !connected { connect() }
-        report(route: "photos", grant: asDict(hd_photos_grant(path)), resolvedKey: "url")
+        Task { @MainActor in
+            if !connected { await connect() }
+            let grant = await ShimRunner.run { asDict(hd_photos_grant(path)) }
+            await report(route: "photos", grant: grant, resolvedKey: "url")
+        }
     }
 
     func reachFid() {
-        if !connected { connect() }
-        report(route: "fid=", grant: asDict(hd_fid_grant(path)), resolvedKey: "resolved")
+        Task { @MainActor in
+            if !connected { await connect() }
+            let grant = await ShimRunner.run { asDict(hd_fid_grant(path)) }
+            await report(route: "fid=", grant: grant, resolvedKey: "resolved")
+        }
     }
 
     func reachContainers() {
-        if !connected { connect() }
-        report(route: "containers",
-               grant: asDict(hd_photos_grant("/private/var/mobile/Containers/Data/Application")),
-               resolvedKey: "url")
+        Task { @MainActor in
+            if !connected { await connect() }
+            let grant = await ShimRunner.run {
+                asDict(hd_photos_grant("/private/var/mobile/Containers/Data/Application"))
+            }
+            await report(route: "containers", grant: grant, resolvedKey: "url")
+        }
     }
 
     func showIdentity() {
-        let r = asDict(hd_identity())
-        console.append("identity: bundle=\(r["bundleID"] ?? "?") os=\(r["os"] ?? "?") build=\(r["build"] ?? "?") uid=\(r["uid"] ?? "?")")
+        Task { @MainActor in
+            let r = await ShimRunner.run { asDict(hd_identity()) }
+            console.append("identity: bundle=\(r["bundleID"] ?? "?") os=\(r["os"] ?? "?") build=\(r["build"] ?? "?") uid=\(r["uid"] ?? "?")")
+        }
     }
 
     /// Prove the reach: resolve the path, then list it, read one file, and show the
     /// write capability via access(W_OK) / the issued token class — never a destructive write.
-    private func report(route: String, grant: [AnyHashable: Any], resolvedKey: String) {
+    @MainActor
+    private func report(route: String, grant: [AnyHashable: Any], resolvedKey: String) async {
         let ok = grant.bool("ok")
         let resolved = grant.str(resolvedKey)
         let tokenClass = grant["tokenClass"] as? String ?? "none"
@@ -141,18 +154,19 @@ struct ContentView: View {
         }
 
         // Write capability WITHOUT writing: access(W_OK) + the sandbox-extension token class.
-        let writable = asDict(hd_status(resolved)).bool("writable")
+        let (writable, entries) = await ShimRunner.run { () -> (Bool, [[AnyHashable: Any]]) in
+            let w = asDict(hd_status(resolved)).bool("writable")
+            let list = asDict(hd_list(resolved))["entries"] as? [[AnyHashable: Any]] ?? []
+            return (w, list)
+        }
         console.append("[\(route)] W_OK=\(writable) (token class '\(tokenClass)') — write capability proven, nothing written")
-
-        // List the reached container and read the head of the first regular file.
-        let entries = asDict(hd_list(resolved))["entries"] as? [[AnyHashable: Any]] ?? []
         console.append("[\(route)] listed \(entries.count) entries")
         for e in entries.prefix(8) {
             console.append("    \(e.bool("isDir") ? "d" : "-") \(e.str("name"))")
         }
         if let file = entries.first(where: { !$0.bool("isDir") }), !file.str("name").isEmpty {
             let name = file.str("name")
-            let rd = asDict(hd_read(resolved + "/" + name, 0, 64))
+            let rd = await ShimRunner.run { asDict(hd_read(resolved + "/" + name, 0, 64)) }
             if rd.bool("ok"), let data = rd["data"] as? Data {
                 console.append("[\(route)] read \(data.count) B from \(name): \(data.map { String(format: "%02x", $0) }.prefix(16).joined())")
             } else {

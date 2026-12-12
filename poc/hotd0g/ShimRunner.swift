@@ -1,0 +1,23 @@
+import Foundation
+
+/// The shim keeps process-wide state: one XPC proxy, sandbox extension handles,
+/// and a lazily built inode map. Two grants in flight at once were the source of
+/// the traps, so every shim entry point goes through this one serial queue.
+enum ShimRunner {
+    private static let queue = DispatchQueue(label: "hotd0g.shim", qos: .userInitiated)
+
+    static func run<T>(_ body: @escaping () -> T) async -> T {
+        await withCheckedContinuation { (cont: CheckedContinuation<T, Never>) in
+            queue.async {
+                cont.resume(returning: body())
+            }
+        }
+    }
+}
+
+/// A successful grant stays valid for the lifetime of the process. Re-granting on
+/// every navigation repeats an XPC round trip, and for Library can re-enter the
+/// inode sweep. Only touched from ShimRunner.queue.
+enum ShimCache {
+    static var grants: [String: GrantInfo] = [:]
+}

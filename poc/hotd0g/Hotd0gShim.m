@@ -986,11 +986,15 @@ static unsigned long long ResolveInodeByWalk(NSString *path);
 
 NSDictionary *hd_fid_grant(NSString *path) {
     if (!gProxy) hd_connect();
-    NSDictionary<NSString *, NSNumber *> *map = BuildInoMap();
-    NSNumber *ino = map[path];
+    // A path the process can already stat needs no sweep: take the inode straight
+    // from lstat. Building the 1.2M-entry map costs seconds and hundreds of MB;
+    // after the first grant its children are stat'able, so browsing stays cheap.
+    NSNumber *ino = nil;
+    struct stat st;
+    if (lstat(path.fileSystemRepresentation, &st) == 0) ino = @(st.st_ino);
     if (!ino) {
-        struct stat st;
-        if (lstat(path.fileSystemRepresentation, &st) == 0) ino = @(st.st_ino);
+        NSDictionary<NSString *, NSNumber *> *map = BuildInoMap();
+        ino = map[path];
     }
     if (!ino) {
         unsigned long long walked = ResolveInodeByWalk(path);

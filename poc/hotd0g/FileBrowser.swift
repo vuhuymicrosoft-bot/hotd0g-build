@@ -48,6 +48,7 @@ struct FileBrowserView: View {
     @State private var errorText: String?
     @State private var preview: FilePreview?
     @State private var reloadToken = 0
+    @State private var totalEntries = 0
 
     var body: some View {
         List {
@@ -106,7 +107,9 @@ struct FileBrowserView: View {
                     }
                 }
             } header: {
-                Text("\(entries.count) entries")
+                Text(totalEntries > entries.count
+                     ? "\(entries.count) of \(totalEntries) entries"
+                     : "\(entries.count) entries")
             }
         }
         .navigationTitle((startPath as NSString).lastPathComponent)
@@ -166,19 +169,22 @@ struct FileBrowserView: View {
         loading = true
         errorText = nil
         entries = []
+        totalEntries = 0
         grant = nil
         let path = startPath
 
-        let outcome = await Task.detached(priority: .userInitiated) { () -> (String?, GrantInfo, [BrowserEntry]) in
+        // Grant + list run as one block on the shim queue: no other view can
+        // touch the proxy or the extension handle between the two calls.
+        let outcome = await ShimRunner.run { () -> (String?, GrantInfo, [BrowserEntry], Int) in
             let g = browseGrant(path)
             guard g.ok else {
-                return ("Grant failed", g, [])
+                return ("Grant failed", g, [], 0)
             }
             let raw = hd_list(path) as? [String: Any] ?? [:]
             let ok = raw["ok"] as? Bool ?? false
             let errno = raw["errnoValue"] as? Int ?? 0
             let rows = raw["entries"] as? [[String: Any]] ?? []
-            let list: [BrowserEntry] = rows.map { e in
+            let all: [BrowserEntry] = rows.map { e in
                 BrowserEntry(
                     name: e["name"] as? String ?? "?",
                     path: e["path"] as? String ?? "",
@@ -190,28 +196,31 @@ struct FileBrowserView: View {
                     writable: e["writable"] as? Bool ?? false
                 )
             }
-            if !ok { return ("List failed: errno \(errno)", g, list) }
-            return (nil, g, list)
-        }.value
+            // Very large directories (Media/DCIM, app containers) make SwiftUI
+            // diff thousands of rows per frame; 3000 is enough to navigate.
+            let shown = Array(all.prefix(3000))
+            if !ok { return ("List failed: errno \(errno)", g, shown, all.count) }
+            return (nil, g, shown, all.count)
+        }
 
         errorText = outcome.0
         grant = outcome.1
         entries = outcome.2
+        totalEntries = outcome.3
         loading = false
     }
 
+    @MainActor
     private func open(_ entry: BrowserEntry) {
         preview = FilePreview(path: entry.path, totalSize: entry.size, data: nil, error: nil)
         let path = entry.path
-        Task.detached(priority: .userInitiated) {
-            let r = hd_read(path, 0, 4096) as? [String: Any] ?? [:]
+        Task { @MainActor in
+            let r = await ShimRunner.run { hd_read(path, 0, 4096) as? [String: Any] ?? [:] }
             let ok = r["ok"] as? Bool ?? false
             let total = (r["size"] as? NSNumber)?.uint64Value ?? 0
             let data = r["data"] as? Data
             let err = ok ? nil : "read failed: errno \((r["errnoValue"] as? NSNumber)?.intValue ?? -1)"
-            await MainActor.run {
-                self.preview = FilePreview(path: path, totalSize: total, data: data, error: err)
-            }
+            self.preview = FilePreview(path: path, totalSize: total, data: data, error: err)
         }
     }
 }
@@ -219,6 +228,17 @@ struct FileBrowserView: View {
 /// pick the route that can reach this path: Photos traversal for Media/Containers,
 /// LocalStorage inode for everything else (Library).
 private func browseGrant(_ path: String) -> GrantInfo {
+    // A consumed extension is process-wide and never released, so a second grant
+    // for the same path is pure loss — one XPC round trip, and for Library a
+    // possible re-entry into the inode sweep. Only the writable flag is re-stat'd.
+    if let cached = ShimCache.grants[path] {
+        let st = hd_status(path) as? [String: Any] ?? [:]
+        let writable = st["writable"] as? Bool ?? cached.writable
+        return GrantInfo(ok: cached.ok, route: cached.route, detail: cached.detail,
+                         tokenClass: cached.tokenClass, tokenBytes: cached.tokenBytes,
+                         writable: writable)
+    }
+
     let inMedia = path == mediaRoot || path.hasPrefix(mediaRoot + "/")
     let inContainers = path.hasPrefix(containersRoot + "/")
     let route: String
@@ -242,8 +262,10 @@ private func browseGrant(_ path: String) -> GrantInfo {
     // what the process can actually do with the path right now.
     let st = hd_status(path) as? [String: Any] ?? [:]
     let writable = st["writable"] as? Bool ?? (raw["writable"] as? Bool ?? false)
-    return GrantInfo(ok: ok, route: route, detail: detail,
-                     tokenClass: tokenClass, tokenBytes: tokenBytes, writable: writable)
+    let info = GrantInfo(ok: ok, route: route, detail: detail,
+                         tokenClass: tokenClass, tokenBytes: tokenBytes, writable: writable)
+    if ok { ShimCache.grants[path] = info }
+    return info
 }
 
 struct FilePreviewSheet: View {
