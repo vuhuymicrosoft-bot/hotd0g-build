@@ -1430,21 +1430,32 @@ extern kern_return_t bootstrap_look_up2(mach_port_t bp, const char *service_name
                                         mach_port_t *sp, pid_t target_pid,
                                         uint64_t flags, uint8_t type);
 
-/// Establish a bare libxpc connection and ask who the peer is. This tests message
-/// delivery without NSXPC's protocol layer: a peer pid means the mach channel is
-/// live; invalid with no pid means the lookup/handshake itself is refused.
-/// Both symbols are marked unavailable on iOS (App Store rule, not a runtime
-/// restriction), so they are resolved with dlsym instead of being referenced.
+/// Establish a bare libxpc connection, SEND a message, and watch for the peer pid.
+/// A bare connection does not spawn an on-demand daemon: launchd only starts it when
+/// the first message is actually sent. Polling pid without sending therefore proved
+/// nothing. This sends an empty dictionary and samples the peer for 8s so we can see
+/// launchd spawn it, or spawn it and lose it, or never spawn it at all.
+/// All libxpc symbols are marked unavailable on iOS (App Store rule, not a runtime
+/// restriction), so they are resolved with dlsym instead of referenced directly.
 typedef xpc_connection_t (*HDXPCreateMachFn)(const char *, dispatch_queue_t, uint64_t);
 typedef pid_t (*HDXPGetPidFn)(xpc_connection_t);
+typedef xpc_object_t (*HDXPCDictCreateFn)(const char **, xpc_object_t *, size_t);
+typedef void (*HDXPCSendFn)(xpc_connection_t, xpc_object_t);
+typedef void (*HDXPCReleaseFn)(xpc_object_t);
 
-static NSString *XPCProbe(NSString *service) {
+static NSString *XPCProbe(NSString *service, BOOL sendPing) {
     static HDXPCreateMachFn createFn;
     static HDXPGetPidFn pidFn;
+    static HDXPCDictCreateFn dictFn;
+    static HDXPCSendFn sendFn;
+    static HDXPCReleaseFn releaseFn;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        createFn = (HDXPCreateMachFn)dlsym(RTLD_DEFAULT, "xpc_connection_create_mach_service");
-        pidFn = (HDXPGetPidFn)dlsym(RTLD_DEFAULT, "xpc_connection_get_pid");
+        createFn  = (HDXPCreateMachFn)dlsym(RTLD_DEFAULT, "xpc_connection_create_mach_service");
+        pidFn     = (HDXPGetPidFn)dlsym(RTLD_DEFAULT, "xpc_connection_get_pid");
+        dictFn    = (HDXPCDictCreateFn)dlsym(RTLD_DEFAULT, "xpc_dictionary_create");
+        sendFn    = (HDXPCSendFn)dlsym(RTLD_DEFAULT, "xpc_connection_send_message");
+        releaseFn = (HDXPCReleaseFn)dlsym(RTLD_DEFAULT, "xpc_release");
     });
     if (!createFn || !pidFn) return @"libxpc symbols missing";
     __block BOOL invalid = NO;
@@ -1454,16 +1465,29 @@ static NSString *XPCProbe(NSString *service) {
         if (event == XPC_ERROR_CONNECTION_INVALID) invalid = YES;
     });
     xpc_connection_resume(c);
-    int64_t pid = -1;
-    for (int i = 0; i < 60; i++) {
+    BOOL sent = NO;
+    if (sendPing && dictFn && sendFn) {
+        xpc_object_t d = dictFn(NULL, NULL, 0);
+        if (d) {
+            sendFn(c, d);
+            sent = YES;
+            if (releaseFn) releaseFn(d);
+        }
+    }
+    int64_t firstPid = -1, finalPid = -1;
+    int invalidAt = -1;
+    for (int i = 0; i < 60; i++) {            // 6s at 100ms
         pid_t p = pidFn(c);
-        if (p > 0) { pid = p; break; }
-        if (invalid) break;
-        usleep(50 * 1000);
+        finalPid = p;
+        if (p > 0 && firstPid < 0) firstPid = p;
+        if (invalid) { invalidAt = i; break; }
+        usleep(100 * 1000);
     }
     BOOL wasInvalid = invalid;   // snapshot before cancel: cancel itself can invalidate
     xpc_connection_cancel(c);
-    return [NSString stringWithFormat:@"peer pid=%lld invalid=%d", pid, wasInvalid ? 1 : 0];
+    return [NSString stringWithFormat:@"peer pid=%lld firstPid=%lld invalid=%d at=%.1fs sent=%d",
+            finalPid, firstPid, wasInvalid ? 1 : 0, invalidAt < 0 ? 6.0 : invalidAt / 10.0,
+            sent ? 1 : 0];
 }
 
 #pragma mark - process + signature introspection
@@ -1603,10 +1627,17 @@ NSDictionary *hd_diag(void) {
 
     [lines addObject:[NSString stringWithFormat:@"raw xpc %@ — %@",
                       @"com.apple.siri.VoiceShortcuts.xpc",
-                      XPCProbe(@"com.apple.siri.VoiceShortcuts.xpc")]];
+                      XPCProbe(@"com.apple.siri.VoiceShortcuts.xpc", YES)]];
+    [lines addObject:[NSString stringWithFormat:@"raw xpc %@ — %@",
+                      @"com.apple.siriactionsd.xpc",
+                      XPCProbe(@"com.apple.siriactionsd.xpc", YES)]];
     [lines addObject:[NSString stringWithFormat:@"raw xpc %@ (control) — %@",
                       @"com.apple.cfprefsd.xpc.daemon",
-                      XPCProbe(@"com.apple.cfprefsd.xpc.daemon")]];
+                      XPCProbe(@"com.apple.cfprefsd.xpc.daemon", YES)]];
+    // If a raw ping woke the daemon, a fresh NSXPC connection should now answer.
+    NSDictionary *c2 = hd_connect();
+    [lines addObject:[NSString stringWithFormat:@"reconnect after probes: ok=%@ control=%@ error=%@",
+                      c2[@"ok"], c2[@"control"] ?: @"-", c2[@"error"] ?: @"-"]];
 
     // Names exactly as the daemon's launchd jobs declare them.
     NSArray<NSString *> *plists = @[
