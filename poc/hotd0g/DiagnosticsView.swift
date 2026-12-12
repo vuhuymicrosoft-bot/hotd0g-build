@@ -34,7 +34,7 @@ struct DiagnosticsView: View {
         .navigationTitle("Diagnostics")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .navigationBarTrailing) {
                 Button {
                     copy()
                 } label: {
@@ -42,7 +42,7 @@ struct DiagnosticsView: View {
                 }
                 .disabled(lines.isEmpty)
             }
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .navigationBarTrailing) {
                 Button("Run") { run() }.disabled(running)
             }
         }

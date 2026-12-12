@@ -143,7 +143,7 @@ struct PathProbeView: View {
             Text(e).font(.caption2).foregroundStyle(.secondary)
         }
         if let url = reportURL {
-            ShareLink(item: url) {
+            HDShareButton(url: url) {
                 Label("Share report (.txt)", systemImage: "square.and.arrow.up")
             }
             Text(url.lastPathComponent)
@@ -287,11 +287,11 @@ struct PathProbeView: View {
     @ViewBuilder
     private var resultSection: some View {
         Section("Result") {
-            LabeledContent("Statable", value: yesNo(result["statable"]))
-            LabeledContent("Openable before", value: yesNo(result["openableBefore"]))
-            LabeledContent("Openable after", value: yesNo(result["openableAfter"]))
+            LabeledRow("Statable", value: yesNo(result["statable"]))
+            LabeledRow("Openable before", value: yesNo(result["openableBefore"]))
+            LabeledRow("Openable after", value: yesNo(result["openableAfter"]))
             if let won = result["won"] as? [String], !won.isEmpty {
-                LabeledContent("Routes that worked", value: won.joined(separator: ", "))
+                LabeledRow("Routes that worked", value: won.joined(separator: ", "))
             } else if let e = result["error"] as? String, !e.isEmpty {
                 Text(e).font(.caption).foregroundStyle(.orange)
             }
@@ -402,7 +402,7 @@ struct PathProbeView: View {
     }
 
     /// One readable .txt in Documents: summary, every attempt, the component arrays, and
-    /// the raw JSON. ShareLink hands it to AirDrop/Files/Messages as-is.
+    /// the raw JSON. HDShareButton hands it to AirDrop/Files/Messages as-is.
     private func writeReport(kind: Kind, target: String, dict: [String: Any]) -> URL? {
         let fmt = DateFormatter()
         fmt.dateFormat = "yyyyMMdd-HHmmss"

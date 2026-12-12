@@ -109,18 +109,18 @@ struct FileBrowserView: View {
                     }
                 } else {
                     if let g = grant {
-                        LabeledContent("Route", value: g.route)
-                        LabeledContent("Token") {
+                        LabeledRow("Route", value: g.route)
+                        LabeledRow("Token") {
                             Text(g.tokenClass)
                                 .font(.system(.caption, design: .monospaced))
                                 .foregroundStyle(g.tokenClass == "read-write" ? Color.green : Color.secondary)
                         }
-                        LabeledContent("Writable") {
+                        LabeledRow("Writable") {
                             Text(g.writable ? "yes" : "no")
                                 .font(.system(.caption, design: .monospaced))
                                 .foregroundStyle(g.writable ? Color.green : Color.orange)
                         }
-                        LabeledContent("Token bytes", value: "\(g.tokenBytes)")
+                        LabeledRow("Token bytes", value: "\(g.tokenBytes)")
                         if !g.detail.isEmpty {
                             Text(g.detail)
                                 .font(.caption2)
@@ -177,7 +177,7 @@ struct FileBrowserView: View {
         .navigationTitle((startPath as NSString).lastPathComponent)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
                 Menu {
                     Button {
                         importing = true
@@ -549,7 +549,7 @@ struct FilePreviewSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        HDNavigationStack {
             Group {
                 if let error = item.error {
                     Text(error).foregroundStyle(.red).padding()
@@ -578,7 +578,7 @@ struct FilePreviewSheet: View {
             .navigationTitle((item.path as NSString).lastPathComponent)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .navigationBarLeading) {
                     if editableText != nil {
                         Button {
                             editing = true
@@ -587,7 +587,7 @@ struct FilePreviewSheet: View {
                         }
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button("Done") { dismiss() }
                 }
                 ToolbarItem(placement: .bottomBar) {
@@ -651,7 +651,7 @@ private struct NamePromptSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        HDNavigationStack {
             Form {
                 TextField("Name", text: $text)
                     .autocorrectionDisabled()
@@ -675,7 +675,7 @@ private struct NamePromptSheet: View {
                 }
             }
         }
-        .presentationDetents([.height(200)])
+        .hdSheetDetents()
     }
 }
 
@@ -701,12 +701,12 @@ private struct TextEditorSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        HDNavigationStack {
             TextEditor(text: $text)
                 .font(.system(.body, design: .monospaced))
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
-                .scrollContentBackground(.hidden)
+                .hdHideScrollBackground()
                 .padding(4)
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)

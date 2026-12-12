@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import UIKit
 
 /// Captures the shim's logger block into an observable string for the UI.
 final class Console: ObservableObject {
@@ -29,7 +30,7 @@ struct ContentView: View {
     @State private var connected = false
 
     var body: some View {
-        NavigationStack {
+        HDNavigationStack {
             Form {
                 Section("Target Path") {
                     TextField("Target", text: $path)
@@ -100,7 +101,7 @@ struct ContentView: View {
                                 .id("bottom")
                         }
                         .frame(height: 280)
-                        .onChange(of: console.output) { _, _ in
+                        .onChange(of: console.output) { _ in
                             withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
                         }
                     }
@@ -197,4 +198,104 @@ private func asDict(_ v: Any?) -> [AnyHashable: Any] { v as? [AnyHashable: Any] 
 private extension Dictionary where Key == AnyHashable {
     func str(_ k: String) -> String { self[k] as? String ?? "" }
     func bool(_ k: String) -> Bool { self[k] as? Bool ?? false }
+}
+
+// MARK: - iOS 15 compatibility
+
+/// `NavigationStack` is iOS 16. On 15 this is the same stack-style `NavigationView`,
+/// which keeps `NavigationLink { destination }` and every toolbar placement working.
+struct HDNavigationStack<Content: View>: View {
+    private let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        if #available(iOS 16.0, *) {
+            NavigationStack { content }
+        } else {
+            NavigationView { content }
+                .navigationViewStyle(StackNavigationViewStyle())
+        }
+    }
+}
+
+/// `LabeledContent` is iOS 16; same label-left/value-right shape on 15. An explicit
+/// colour on the value still wins over the secondary style applied here.
+struct LabeledRow<Content: View>: View {
+    private let title: String
+    private let content: Content
+
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    init(_ title: String, value: String) where Content == Text {
+        self.title = title
+        self.content = Text(value)
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title)
+            Spacer(minLength: 8)
+            content
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing)
+        }
+    }
+}
+
+/// `ShareLink` is iOS 16; this is the activity sheet on 15 and the same sheet on 16+
+/// so the call site does not branch.
+struct HDShareButton<Content: View>: View {
+    let url: URL
+    private let content: Content
+    @State private var showing = false
+
+    init(url: URL, @ViewBuilder content: () -> Content) {
+        self.url = url
+        self.content = content()
+    }
+
+    var body: some View {
+        Button { showing = true } label: { content }
+            .sheet(isPresented: $showing) {
+                ActivitySheet(items: [url])
+            }
+    }
+}
+
+private struct ActivitySheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+}
+
+extension View {
+    /// `presentationDetents` is iOS 16; on 15 the sheet keeps its full height.
+    @ViewBuilder
+    func hdSheetDetents() -> some View {
+        if #available(iOS 16.0, *) {
+            self.presentationDetents([.height(200)])
+        } else {
+            self
+        }
+    }
+
+    /// `scrollContentBackground` is iOS 16.
+    @ViewBuilder
+    func hdHideScrollBackground() -> some View {
+        if #available(iOS 16.0, *) {
+            self.scrollContentBackground(.hidden)
+        } else {
+            self
+        }
+    }
 }
