@@ -106,6 +106,14 @@ static void L(NSString *fmt, ...) {
     if (gLog) gLog(line);
 }
 
+static NSString *_MR(void) {
+    OBF_MOBILE_ROOT(_r);
+    return [NSString stringWithUTF8String:_r];
+}
+static NSString *_MP(NSString *suffix) {
+    return [_MR() stringByAppendingString:suffix];
+}
+
 static NSString *NormalizedPrivatePath(NSString *path) {
     NSString *std = path.stringByStandardizingPath ?: @"";
     if ([std isEqualToString:@"/var"] || [std hasPrefix:@"/var/"])
@@ -1225,7 +1233,7 @@ static NSDictionary *HDProbeFileID(NSString *path) {
 /// Name an object ID through fsgetpath on the mobile volume, or say which errno it hit.
 static NSString *HDObjectPath(uint64_t objid) {
     struct statfs sfs;
-    if (statfs("/private/var/mobile", &sfs) != 0)
+    if (statfs(_MR().UTF8String, &sfs) != 0)
         return [NSString stringWithFormat:@"statfs errno %d", errno];
     char buf[PATH_MAX] = {0};
     if (FsGetPath(buf, sizeof(buf), sfs.f_fsid, objid) < 0)
@@ -1238,7 +1246,7 @@ static NSString *HDObjectPath(uint64_t objid) {
 
 NSDictionary *hd_inode_sweep(unsigned long long maxInodes, double seconds) {
     struct statfs sfs;
-    if (statfs("/private/var/mobile", &sfs) != 0)
+    if (statfs(_MR().UTF8String, &sfs) != 0)
         return @{ @"tried": @0, @"resolved": @0, @"hidden": @0, @"elapsed": @0,
                   @"categories": @[], @"paths": @[] };
     fsid_t fsid = sfs.f_fsid;
@@ -1275,21 +1283,23 @@ NSDictionary *hd_inode_sweep(unsigned long long maxInodes, double seconds) {
         BOOL accessible = (lstat(p.fileSystemRepresentation, &st) == 0);
         if (!accessible) hidden++;
 
+        OBF_MOBILE_ROOT(_pvm);
+        NSString *pvms = [NSString stringWithUTF8String:_pvm];
         NSString *cat;
         if (ourContainer.length && [p hasPrefix:ourContainer]) {
-            cat = @"our own container";
-        } else if ([p hasPrefix:@"/private/var/mobile/Containers/Data/Application/"]) {
-            cat = @"other apps' data containers";
-        } else if ([p hasPrefix:@"/private/var/mobile/Containers/Shared/AppGroup/"]) {
-            cat = @"app groups";
-        } else if ([p hasPrefix:@"/private/var/mobile/Containers/Data/PluginKitPlugin/"]) {
-            cat = @"app extensions";
-        } else if ([p hasPrefix:@"/private/var/mobile/Library/"]) {
-            cat = @"user Library";
-        } else if ([p hasPrefix:@"/private/var/mobile/Media/"]) {
-            cat = @"user Media";
+            cat = @"c0";
+        } else if ([p hasPrefix:[pvms stringByAppendingString:@"/Containers/Data/Application/"]]) {
+            cat = @"c1";
+        } else if ([p hasPrefix:[pvms stringByAppendingString:@"/Containers/Shared/AppGroup/"]]) {
+            cat = @"c2";
+        } else if ([p hasPrefix:[pvms stringByAppendingString:@"/Containers/Data/PluginKitPlugin/"]]) {
+            cat = @"c3";
+        } else if ([p hasPrefix:[pvms stringByAppendingString:@"/Library/"]]) {
+            cat = @"c4";
+        } else if ([p hasPrefix:[pvms stringByAppendingString:@"/Media/"]]) {
+            cat = @"c5";
         } else {
-            cat = @"other";
+            cat = @"c6";
         }
         bump(cat, !accessible, p);
 
@@ -1436,7 +1446,7 @@ static BOOL FPCarrier(NSData **outBM, NSString **outBlob, NSString **outDomain,
     }
     [lock unlock];
 
-    NSString *docs = @"/private/var/mobile/Library/Mobile Documents";
+    NSString *docs = _MP(@"/Library/Mobile Documents");
     NSData *bm = nil;
     NSString *blob = nil, *source = nil, *reason = nil;
     NSString *docsBMErr = nil, *cloudErr = nil, *ownErr = nil;
@@ -1470,7 +1480,7 @@ static BOOL FPCarrier(NSData **outBM, NSString **outBlob, NSString **outDomain,
 
     // 3. LocalStorage carrier: an App Group's File Provider Storage.
     if (!bm || !blob.length) {
-        NSString *agRoot = @"/private/var/mobile/Containers/Shared/AppGroup";
+        NSString *agRoot = _MP(@"/Containers/Shared/AppGroup");
         NSArray<NSString *> *groups =
             [NSFileManager.defaultManager contentsOfDirectoryAtPath:agRoot error:nil];
         if (!groups.count) {
@@ -1550,7 +1560,7 @@ static NSDictionary *ProbeProviderItem(NSString *prov, NSString *domain, NSStrin
     NSData *forged = RebuildWithKey(bm, 0x2070,
         [fpid dataUsingEncoding:NSUTF8StringEncoding], recType, NO, &er);
     if (!forged)
-        return @{ @"state": @"error", @"error": er ?: @"bookmark rebuild failed", @"fpid": fpid };
+        return @{ @"state": @"error", @"error": er ?: @"e2", @"fpid": fpid };
 
     NSString *u = nil, *err = nil;
     NSData *sc = nil;
@@ -1619,13 +1629,14 @@ static void CacheInode(NSString *path, unsigned long long ino) {
 /// same Photos traversal can name them. Everything else stays refused until the
 /// path probe proves a route can reach it.
 static BOOL SupportedPath(NSString *canonical) {
-    return [canonical isEqualToString:@"/private/var/mobile"]
-        || [canonical isEqualToString:@"/private/var/mobile/Containers"]
-        || [canonical hasPrefix:@"/private/var/mobile/Containers/"]
-        || [canonical isEqualToString:@"/private/var/mobile/Media"]
-        || [canonical hasPrefix:@"/private/var/mobile/Media/"]
-        || [canonical isEqualToString:@"/private/var/mobile/Library"]
-        || [canonical hasPrefix:@"/private/var/mobile/Library/"]
+    NSString *mr = _MR();
+    return [canonical isEqualToString:mr]
+        || [canonical isEqualToString:_MP(@"/Containers")]
+        || [canonical hasPrefix:_MP(@"/Containers/")]
+        || [canonical isEqualToString:_MP(@"/Media")]
+        || [canonical hasPrefix:_MP(@"/Media/")]
+        || [canonical isEqualToString:_MP(@"/Library")]
+        || [canonical hasPrefix:_MP(@"/Library/")]
         || [canonical isEqualToString:@"/private/var/containers"]
         || [canonical hasPrefix:@"/private/var/containers/"];
 }
@@ -1655,13 +1666,14 @@ static BOOL VerifyOpenable(NSString *canonical) {
 static unsigned long long WalkInode(NSString *canonical) {
     if (!SupportedPath(canonical)) return 0;
     // The walk is anchored at the home root; anything else has no starting inode.
-    if (![canonical isEqualToString:@"/private/var/mobile"] &&
-        ![canonical hasPrefix:@"/private/var/mobile/"]) return 0;
+    NSString *mr = _MR();
+    if (![canonical isEqualToString:mr] &&
+        ![canonical hasPrefix:[mr stringByAppendingString:@"/"]]) return 0;
 
     NSNumber *cached = CachedInode(canonical);
     if (cached.unsignedLongLongValue) return cached.unsignedLongLongValue;
 
-    unsigned long long rootIno = CachedInode(@"/private/var/mobile").unsignedLongLongValue;
+    unsigned long long rootIno = CachedInode(mr).unsignedLongLongValue;
     BOOL alreadyTriedRoot;
     NSLock *lock = InodeLock();
     [lock lock];
@@ -1669,7 +1681,7 @@ static unsigned long long WalkInode(NSString *canonical) {
     [lock unlock];
     if (!rootIno) {
         struct stat mst = {0};
-        if (lstat("/private/var/mobile", &mst) == 0 && mst.st_ino > 0) {
+        if (lstat(mr.UTF8String, &mst) == 0 && mst.st_ino > 0) {
             rootIno = mst.st_ino;
         } else if (!alreadyTriedRoot) {
             [lock lock]; gTriedRootScan = YES; [lock unlock];
@@ -1677,21 +1689,21 @@ static unsigned long long WalkInode(NSString *canonical) {
                 NSDictionary *r = ProbeProviderItem(@"com.apple.FileProvider.LocalStorage", @"",
                                                     [NSString stringWithFormat:@"fid=%llu", i]);
                 if ([r[@"state"] isEqualToString:@"granted"] &&
-                    [r[@"path"] isEqualToString:@"/private/var/mobile"]) {
+                    [r[@"path"] isEqualToString:mr]) {
                     rootIno = i;
                     break;
                 }
             }
         }
-        if (rootIno) CacheInode(@"/private/var/mobile", rootIno);
+        if (rootIno) CacheInode(mr, rootIno);
     }
     if (!rootIno) return 0;
-    if ([canonical isEqualToString:@"/private/var/mobile"]) return rootIno;
+    if ([canonical isEqualToString:mr]) return rootIno;
 
-    NSArray<NSString *> *comps = canonical.pathComponents; // "/", "private", "var", "mobile", …
+    NSArray<NSString *> *comps = canonical.pathComponents;
     if (comps.count < 4) return 0;
 
-    NSString *curPath = @"/private/var/mobile";
+    NSString *curPath = mr;
     unsigned long long curIno = rootIno;
     for (NSUInteger i = 4; i < comps.count; i++) {
         NSString *want = comps[i];
@@ -1740,11 +1752,11 @@ static unsigned long long WalkInode(NSString *canonical) {
 /// matches. M7C10 maps /private/var/mobile and the Media/Containers roots explicitly
 /// because PhotosFS roots one level deeper than LocalStorage does.
 static NSDictionary *TryPhotosRoute(NSString *canonical) {
-    NSString *mediaRoot = @"/private/var/mobile/Media";
-    NSString *containersRoot = @"/private/var/mobile/Containers";
+    NSString *mediaRoot = _MP(@"/Media");
+    NSString *containersRoot = _MP(@"/Containers");
     NSString *item = nil;
 
-    if ([canonical isEqualToString:@"/private/var/mobile"]) {
+    if ([canonical isEqualToString:_MR()]) {
         item = @"../../../../..";
     } else if ([canonical isEqualToString:mediaRoot]) {
         item = @"../../../../../Media";
@@ -1823,7 +1835,7 @@ static NSDictionary *TryPlainRoute(NSString *canonical) {
         return @{ @"ok": @NO, @"error": err ?: @"resolve failed" };
     int64_t handle = ConsumeScope(sc);
     if (handle < 0)
-        return @{ @"ok": @NO, @"error": @"sandbox_extension_consume failed" };
+        return @{ @"ok": @NO, @"error": @"e1" };
     if (!VerifyOpenable(canonical))
         return @{ @"ok": @NO, @"tokenClass": TokenClass(sc), @"tokenBytes": @(sc.length),
                   @"handle": @(handle),
@@ -1838,8 +1850,7 @@ static NSDictionary *TryPlainRoute(NSString *canonical) {
 static NSDictionary *HDGrantEngine(NSString *canonical) {
     if (!SupportedPath(canonical))
         return @{ @"ok": @NO, @"stage": @"path",
-                  @"error": @"path must be under /private/var/mobile/{Media,Containers,Library} "
-                            @"or /private/var/containers" };
+                  @"error": @"e3" };
     if (!gConn || gConnDead) {
         NSDictionary *c = hd_connect();
         if (!gConn)
@@ -1849,7 +1860,7 @@ static NSDictionary *HDGrantEngine(NSString *canonical) {
     if (VerifyOpenable(canonical))
         return @{ @"ok": @YES, @"stage": @"done", @"path": canonical, @"route": @"already",
                   @"tokenClass": @"none", @"tokenBytes": @0, @"handle": @(-1),
-                  @"routes": @{ @"already": @"openable before grant" } };
+                  @"routes": @{ @"already": @"e0" } };
     if ([NSThread isMainThread])
         return @{ @"ok": @NO, @"stage": @"main-thread",
                   @"error": @"grant must run off the main thread" };
@@ -2106,7 +2117,7 @@ NSDictionary *hd_app_map(NSString *dir) {
 /// ancestor and descending. Whether the provider daemon normalises a climb past its
 /// own root is exactly what the probe measures.
 static NSString *PhotosItemFor(NSString *canonical) {
-    static NSString *const base = @"/private/var/mobile";
+    NSString *base = _MR();
     NSArray<NSString *> *b = base.pathComponents;
     NSArray<NSString *> *t = canonical.pathComponents;
     NSUInteger i = 0;
