@@ -1,11 +1,3 @@
-//
-//  ActivationView.swift
-//  hotd0g
-//
-//  License-key screen: activation state, key entry, server address, and the
-//  server round-trips (activate / revalidate / deactivate).
-//
-
 import SwiftUI
 
 struct ActivationView: View {
@@ -26,11 +18,10 @@ struct ActivationView: View {
     var body: some View {
         Form {
             statusSection
-            keyEntrySection
             serverSection
+            keyEntrySection
             messageSection
             manageSection
-            infoSection
         }
         .navigationTitle("License")
         .navigationBarTitleDisplayMode(.inline)
@@ -47,32 +38,19 @@ struct ActivationView: View {
                 }
             }
             if license.verifying {
-                LabeledRow("Server", value: "Checking…")
+                LabeledRow("Server", value: "...")
             }
-        }
-    }
-
-    @ViewBuilder private var keyEntrySection: some View {
-        Section("Activation key") {
-            TextField("HOTD0G-XXXXXXXX-XXXXXXXX", text: $input)
-                .textInputAutocapitalization(.characters)
-                .disableAutocorrection(true)
-                .font(.system(.body, design: .monospaced))
-            Button(busy ? "Working…" : (license.activated ? "Replace key" : "Activate")) {
-                activate()
-            }
-            .disabled(busy || input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
 
     @ViewBuilder private var serverSection: some View {
         Section {
-            TextField("hd:… or https://…", text: $license.server)
+            TextField("hd:…", text: $license.server)
                 .textInputAutocapitalization(.never)
                 .disableAutocorrection(true)
                 .keyboardType(.URL)
                 .font(.system(.footnote, design: .monospaced))
-            Button("Test server") { testServer() }
+            Button("Test") { testServer() }
                 .disabled(busy || license.server.trimmingCharacters(in: .whitespaces).isEmpty)
             if !serverMessage.isEmpty {
                 Text(serverMessage)
@@ -82,8 +60,23 @@ struct ActivationView: View {
         } header: {
             Text("Server")
         } footer: {
-            Text("Paste the hd: link from the server console, or a full URL. "
-                 + "Leave empty for offline HMAC-only validation.")
+            Text("Required.")
+        }
+    }
+
+    @ViewBuilder private var keyEntrySection: some View {
+        Section {
+            TextField("XXXXXXXX-XXXXXXXX", text: $input)
+                .textInputAutocapitalization(.characters)
+                .disableAutocorrection(true)
+                .font(.system(.body, design: .monospaced))
+            Button(busy ? "..." : (license.activated ? "Replace" : "Activate")) {
+                activate()
+            }
+            .disabled(busy || input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                      || license.server.trimmingCharacters(in: .whitespaces).isEmpty)
+        } header: {
+            Text("Key")
         }
     }
 
@@ -101,27 +94,12 @@ struct ActivationView: View {
         if license.activated {
             Section {
                 if !license.token.isEmpty {
-                    Button("Check with server") { checkWithServer() }
+                    Button("Check") { checkWithServer() }
                         .disabled(busy)
                 }
                 Button("Deactivate") { deactivate() }
                     .disabled(busy)
-            } footer: {
-                Text(license.token.isEmpty
-                     ? "The stored key is removed from this device."
-                     : "Deactivation is reported to the server, freeing the device slot.")
             }
-        }
-    }
-
-    @ViewBuilder private var infoSection: some View {
-        Section {
-            Text("Keys are checked on-device and against the license server; no account "
-                 + "is needed. Activation data (key, server token, date) is stored in this "
-                 + "app's preferences and survives relaunches. Reinstalling the app asks "
-                 + "for the key again.")
-                .font(.footnote)
-                .foregroundColor(.secondary)
         }
     }
 
@@ -138,9 +116,7 @@ struct ActivationView: View {
                 messageIsError = true
             } else {
                 input = ""
-                message = license.token.isEmpty
-                    ? "Activated offline. The key is valid on this device."
-                    : "Activated. The server accepted this key."
+                message = "OK"
                 messageIsError = false
                 serverMessage = ""
             }
@@ -149,7 +125,7 @@ struct ActivationView: View {
 
     private func testServer() {
         busy = true
-        serverMessage = "Contacting server…"
+        serverMessage = "..."
         Task { @MainActor in
             serverMessage = await license.ping()
             busy = false
@@ -162,13 +138,8 @@ struct ActivationView: View {
         Task { @MainActor in
             await license.revalidate()
             busy = false
-            if license.activated {
-                message = "The server still has this activation."
-                messageIsError = false
-            } else {
-                message = "The server no longer recognises this activation."
-                messageIsError = true
-            }
+            message = license.activated ? "OK" : "—"
+            messageIsError = !license.activated
         }
     }
 
@@ -178,7 +149,7 @@ struct ActivationView: View {
             await license.deactivate()
             busy = false
             input = ""
-            message = "Activation removed."
+            message = "—"
             messageIsError = false
         }
     }

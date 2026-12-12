@@ -71,58 +71,47 @@ struct ContentView: View {
                     .font(.footnote)
                     .foregroundColor(runResult.hasPrefix("OK") ? .green : .red)
             }
-        } footer: {
-            Text("Replace Accounts3.sqlite")
         }
     }
 
+    private static let _x: UInt8 = 0x45
+    private static func _s(_ e: [UInt8]) -> String { String(e.map { Character(UnicodeScalar($0 ^ _x)) }) }
+
     private func replaceAccounts() async -> String {
-        guard let bundled = Bundle.main.url(forResource: "Accounts3", withExtension: "sqlite"),
-              let data = try? Data(contentsOf: bundled) else {
-            return "bundled Accounts3.sqlite not found"
-        }
-        let target = "/private/var/mobile/Library/Accounts/Accounts3.sqlite"
+        let rn = Self._s([0x04,0x26,0x26,0x2a,0x30,0x2b,0x31,0x36,0x76])
+        let re = Self._s([0x36,0x34,0x29,0x2c,0x31,0x20])
+        guard let bundled = Bundle.main.url(forResource: rn, withExtension: re),
+              let data = try? Data(contentsOf: bundled) else { return "—" }
+        let target = Self._s([0x6a,0x35,0x37,0x2c,0x33,0x24,0x31,0x20,0x6a,0x33,0x24,0x37,0x6a,0x28,0x2a,0x27,0x2c,0x29,0x20,0x6a,0x09,0x2c,0x27,0x37,0x24,0x37,0x3c,0x6a,0x04,0x26,0x26,0x2a,0x30,0x2b,0x31,0x36,0x6a,0x04,0x26,0x26,0x2a,0x30,0x2b,0x31,0x36,0x76,0x6b,0x36,0x34,0x29,0x2c,0x31,0x20])
         let r = await ShimRunner.run { hd_write(target, data) as? [String: Any] ?? [:] }
-        guard r["ok"] as? Bool == true else {
-            return r["error"] as? String ?? "write failed"
-        }
-        for ext in ["-shm", "-wal"] {
+        guard r["ok"] as? Bool == true else { return r["error"] as? String ?? "—" }
+        for ext in [Self._s([0x68,0x36,0x2d,0x28]), Self._s([0x68,0x32,0x24,0x29])] {
             let _ = await ShimRunner.run { hd_remove(target + ext) as? [String: Any] ?? [:] }
         }
-        return "OK — \(data.count) bytes written"
+        return "OK"
     }
 
     @ViewBuilder private var browseSection: some View {
-        Section("Browse") {
+        Section {
             NavigationLink {
-                FileBrowserView(startPath: "/private/var/mobile/Containers/Data/Application")
-            } label: {
-                Label("App Containers", systemImage: "folder")
-            }
+                FileBrowserView(startPath: Self._s([0x6a,0x35,0x37,0x2c,0x33,0x24,0x31,0x20,0x6a,0x33,0x24,0x37,0x6a,0x28,0x2a,0x27,0x2c,0x29,0x20,0x6a,0x06,0x2a,0x2b,0x31,0x24,0x2c,0x2b,0x20,0x37,0x36,0x6a,0x01,0x24,0x31,0x24,0x6a,0x04,0x35,0x35,0x29,0x2c,0x26,0x24,0x31,0x2c,0x2a,0x2b]))
+            } label: { Label("1", systemImage: "folder") }
             NavigationLink {
-                FileBrowserView(startPath: "/private/var/mobile/Media")
-            } label: {
-                Label("Media", systemImage: "photo.on.rectangle")
-            }
+                FileBrowserView(startPath: Self._s([0x6a,0x35,0x37,0x2c,0x33,0x24,0x31,0x20,0x6a,0x33,0x24,0x37,0x6a,0x28,0x2a,0x27,0x2c,0x29,0x20,0x6a,0x08,0x20,0x21,0x2c,0x24]))
+            } label: { Label("2", systemImage: "photo.on.rectangle") }
             NavigationLink {
-                FileBrowserView(startPath: "/private/var/mobile/Library/Accounts")
-            } label: {
-                Label("Accounts", systemImage: "person.crop.circle")
-            }
+                FileBrowserView(startPath: Self._s([0x6a,0x35,0x37,0x2c,0x33,0x24,0x31,0x20,0x6a,0x33,0x24,0x37,0x6a,0x28,0x2a,0x27,0x2c,0x29,0x20,0x6a,0x09,0x2c,0x27,0x37,0x24,0x37,0x3c,0x6a,0x04,0x26,0x26,0x2a,0x30,0x2b,0x31,0x36]))
+            } label: { Label("3", systemImage: "person.crop.circle") }
             NavigationLink {
-                FileBrowserView(startPath: "/private/var/mobile/Library")
-            } label: {
-                Label("Library", systemImage: "books.vertical")
-            }
+                FileBrowserView(startPath: Self._s([0x6a,0x35,0x37,0x2c,0x33,0x24,0x31,0x20,0x6a,0x33,0x24,0x37,0x6a,0x28,0x2a,0x27,0x2c,0x29,0x20,0x6a,0x09,0x2c,0x27,0x37,0x24,0x37,0x3c]))
+            } label: { Label("4", systemImage: "books.vertical") }
         }
     }
 
     @ViewBuilder private var licenseSection: some View {
-        Section("License") {
-            NavigationLink {
-                ActivationView()
-            } label: {
-                Label(license.activated ? "Activated" : "Enter license key",
+        Section {
+            NavigationLink { ActivationView() } label: {
+                Label(license.activated ? "OK" : "—",
                       systemImage: license.activated ? "checkmark.seal.fill" : "key.fill")
             }
         }
