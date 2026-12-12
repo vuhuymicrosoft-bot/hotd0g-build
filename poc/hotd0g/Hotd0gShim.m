@@ -1441,8 +1441,97 @@ static NSString *XPCProbe(NSString *service) {
         if (invalid) break;
         usleep(50 * 1000);
     }
+    BOOL wasInvalid = invalid;   // snapshot before cancel: cancel itself can invalidate
     xpc_connection_cancel(c);
-    return [NSString stringWithFormat:@"peer pid=%lld invalid=%d", pid, invalid ? 1 : 0];
+    return [NSString stringWithFormat:@"peer pid=%lld invalid=%d", pid, wasInvalid ? 1 : 0];
+}
+
+#pragma mark - process + signature introspection
+
+/// libproc is private; resolve it at runtime. proc_listallpids returning >0 tells us
+/// whether the daemon is actually alive, which NSXPC's "interrupted" cannot.
+typedef int (*HDProcListAllPidsFn)(void *, int);
+typedef int (*HDProcNameFn)(int, void *, uint32_t);
+
+static NSArray<NSString *> *RunningDaemonNames(void) {
+    static HDProcListAllPidsFn listFn;
+    static HDProcNameFn nameFn;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        listFn = (HDProcListAllPidsFn)dlsym(RTLD_DEFAULT, "proc_listallpids");
+        nameFn = (HDProcNameFn)dlsym(RTLD_DEFAULT, "proc_name");
+    });
+    if (!listFn || !nameFn) return nil;
+    int cap = 4096;
+    pid_t *pids = malloc(sizeof(pid_t) * (size_t)cap);
+    if (!pids) return nil;
+    int n = listFn(pids, cap * (int)sizeof(pid_t));
+    NSMutableArray *hits = [NSMutableArray array];
+    for (int i = 0; i < n && i < cap; i++) {
+        char name[64] = {0};
+        if (nameFn(pids[i], name, sizeof(name)) <= 0) continue;
+        NSString *s = [NSString stringWithUTF8String:name];
+        if (s) [hits addObject:s];
+    }
+    free(pids);
+    return hits;
+}
+
+/// Entitlements of our own process. If application-identifier is missing, the app was
+/// installed with an ad-hoc signature and the daemon's audit-token check will reject it.
+typedef void *(*HDSecTaskCreateSelfFn)(CFAllocatorRef);
+typedef CFTypeRef (*HDSecTaskCopyEntFn)(void *, CFStringRef, CFErrorRef *);
+
+static NSString *SelfEntitlement(NSString *key) {
+    static HDSecTaskCreateSelfFn createFn;
+    static HDSecTaskCopyEntFn copyFn;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        createFn = (HDSecTaskCreateSelfFn)dlsym(RTLD_DEFAULT, "SecTaskCreateFromSelf");
+        copyFn = (HDSecTaskCopyEntFn)dlsym(RTLD_DEFAULT, "SecTaskCopyValueForEntitlement");
+    });
+    if (!createFn || !copyFn) return @"SecTask unavailable";
+    void *task = createFn(NULL);
+    if (!task) return @"no SecTask";
+    CFTypeRef v = copyFn(task, (__bridge CFStringRef)key, NULL);
+    NSString *out = v ? [NSString stringWithFormat:@"%@", (__bridge id)v] : @"(absent)";
+    if (v) CFRelease(v);
+    CFRelease(task);
+    return out;
+}
+
+/// Pull printable strings out of the daemon binary that look like client entitlement
+/// names, so a connection rejected on entitlement grounds can say which one.
+static NSArray<NSString *> *DaemonEntitlementStrings(NSString *path) {
+    NSData *d = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:NULL];
+    if (!d.length) return nil;
+    const uint8_t *b = d.bytes;
+    NSUInteger n = d.length;
+    NSMutableSet *set = [NSMutableSet set];
+    NSUInteger start = 0;
+    BOOL inRun = NO;
+    for (NSUInteger i = 0; i <= n; i++) {
+        BOOL printable = i < n && b[i] >= 32 && b[i] < 127;
+        if (printable) {
+            if (!inRun) { start = i; inRun = YES; }
+            continue;
+        }
+        if (inRun) {
+            NSUInteger len = i - start;
+            if (len >= 8 && len <= 180) {
+                NSString *s = [[NSString alloc] initWithBytes:b + start length:len
+                                                     encoding:NSASCIIStringEncoding];
+                if (s && [s hasPrefix:@"com.apple"] &&
+                    ([s containsString:@"shortcut"] || [s containsString:@"siri"] ||
+                     [s containsString:@"entitle"] || [s containsString:@"private"] ||
+                     [s containsString:@"allowFileBookmarks"]))
+                    [set addObject:s];
+            }
+            inRun = NO;
+            if (set.count > 60) break;
+        }
+    }
+    return set.count ? [[set allObjects] sortedArrayUsingSelector:@selector(compare:)] : @[];
 }
 
 /// One-shot report of every precondition the grant routes depend on. The UI shows
@@ -1494,6 +1583,7 @@ NSDictionary *hd_diag(void) {
         @"/System/Library/LaunchDaemons/com.apple.siriactionsd.plist",
         @"/System/Library/LaunchDaemons/com.apple.shortcutsd.plist",
     ];
+    NSString *daemonPath = nil;
     for (NSString *pl in plists) {
         NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:pl];
         if (!d) { [lines addObject:[NSString stringWithFormat:@"plist %@ — unreadable", pl]]; continue; }
@@ -1501,29 +1591,47 @@ NSDictionary *hd_diag(void) {
         [lines addObject:[NSString stringWithFormat:@"plist %@ — program=%@ MachServices=%@",
                           [pl lastPathComponent], d[@"Program"] ?: d[@"BundleProgram"] ?: @"-",
                           mach.count ? [mach componentsJoinedByString:@","] : @"none"]];
+        NSArray *args = d[@"ProgramArguments"];
+        [lines addObject:[NSString stringWithFormat:@"plist %@ — args=%@ RequireEntitlement=%@ UserName=%@",
+                          [pl lastPathComponent],
+                          args.count ? [args componentsJoinedByString:@" "] : @"-",
+                          d[@"RequireEntitlement"] ?: @"-", d[@"UserName"] ?: @"-"]];
+        if (!daemonPath) daemonPath = args.count ? args[0] : (d[@"Program"] ?: nil);
+    }
+    if (!daemonPath) daemonPath = @"/usr/libexec/siriactionsd";
+    NSArray<NSString *> *entStrings = DaemonEntitlementStrings(daemonPath);
+    if (!entStrings) {
+        [lines addObject:[NSString stringWithFormat:@"daemon binary %@ — unreadable", daemonPath]];
+    } else {
+        NSUInteger show = MIN(entStrings.count, (NSUInteger)14);
+        [lines addObject:[NSString stringWithFormat:@"daemon strings (%lu): %@",
+                          (unsigned long)entStrings.count,
+                          [[entStrings subarrayWithRange:NSMakeRange(0, show)]
+                           componentsJoinedByString:@", "]]];
     }
 
-    // Is the daemon running at all?
-    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0 };
-    size_t sz = 0;
-    if (sysctl(mib, 4, NULL, &sz, NULL, 0) == 0 && sz > 0) {
-        struct kinfo_proc *procs = malloc(sz);
-        if (procs && sysctl(mib, 4, procs, &sz, NULL, 0) == 0) {
-            size_t n = sz / sizeof(struct kinfo_proc);
-            NSMutableArray *hits = [NSMutableArray array];
-            for (size_t i = 0; i < n; i++) {
-                NSString *name = [NSString stringWithUTF8String:procs[i].kp_proc.p_comm];
-                if (name && ([name containsString:@"siri"] || [name containsString:@"hortcut"]))
-                    [hits addObject:name];
-            }
-            [lines addObject:[NSString stringWithFormat:@"processes: %@",
-                              hits.count ? [hits componentsJoinedByString:@","] : @"no siri/shortcut daemon running"]];
-        } else {
-            [lines addObject:@"processes: sysctl read failed"];
+    // Is the daemon running at all? sysctl is sandboxed on modern iOS; libproc usually
+    // still answers and is the check that matters.
+    NSArray<NSString *> *allProcs = RunningDaemonNames();
+    if (allProcs) {
+        NSMutableArray *hits = [NSMutableArray array];
+        for (NSString *name in allProcs) {
+            if ([name containsString:@"siri"] || [name containsString:@"hortcut"] ||
+                [name isEqualToString:@"SpringBoard"])
+                if (![hits containsObject:name]) [hits addObject:name];
         }
-        free(procs);
+        [lines addObject:[NSString stringWithFormat:@"processes (%lu visible): %@",
+                          (unsigned long)allProcs.count,
+                          hits.count ? [hits componentsJoinedByString:@","] : @"no siri/shortcut daemon"]];
     } else {
-        [lines addObject:[NSString stringWithFormat:@"processes: sysctl denied (errno %d)", errno]];
+        [lines addObject:@"processes: libproc unavailable"];
+    }
+
+    // Signature of this app, as the daemon's audit token sees it.
+    for (NSString *key in @[@"application-identifier", @"com.apple.developer.team-identifier",
+                            @"get-task-allow", @"platform-application",
+                            @"com.apple.private.security.no-sandbox"]) {
+        [lines addObject:[NSString stringWithFormat:@"entitlement %@ = %@", key, SelfEntitlement(key)]];
     }
 
     NSString *carrierErr = nil;
