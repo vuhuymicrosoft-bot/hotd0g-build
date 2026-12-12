@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- siriactionsd only accepts clients whose signature carries this entitlement.
+	     A free Apple ID certificate does not, and the XPC connection then dies with
+	     NSCocoaErrorDomain 4097 before any bookmark is resolved. Requires a paid
+	     developer account with the Siri capability enabled on the App ID. -->
+	<key>com.apple.developer.siri</key>
+	<true/>
+</dict>
+</plist>

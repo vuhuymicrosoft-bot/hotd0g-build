@@ -123,6 +123,15 @@ static NSString *NormalizedPrivatePath(NSString *path) {
     return std;
 }
 
+/// Defined next to the diagnostics; declared here so connect failures can name the
+/// real reason instead of just reporting another 4097.
+static NSString *SelfEntitlement(NSString *key);
+
+static BOOL HasSiriEntitlement(void) {
+    NSString *v = SelfEntitlement(@"com.apple.developer.siri");
+    return v.length && ![v isEqualToString:@"(absent)"];
+}
+
 #pragma mark - read-only filesystem primitives
 
 static NSString *ModeString(mode_t m) {
@@ -564,9 +573,14 @@ NSDictionary *hd_connect(void) {
         ConnEvent([NSString stringWithFormat:@"connect failed: %@", ladder ?: @"?"]);
         L(@"CONNECT failed: %@", ladder ?: err);
         [lock unlock];
+        BOOL noSiri = !HasSiriEntitlement();
+        NSString *why = noSiri
+            ? [NSString stringWithFormat:@"%@ — signature lacks com.apple.developer.siri "
+               @"(free/sideload profile; a paid certificate with the Siri capability is required)",
+               ladder ?: err ?: @"connect failed"]
+            : (ladder ?: err ?: @"connect failed");
         return @{ @"ok": @NO, @"protocolReal": @(hasReal),
-                  @"control": @"none",
-                  @"error": ladder ?: err ?: @"connect failed" };
+                  @"control": @"none", @"error": why };
     }
     gConnReady = YES;
     [lock unlock];
@@ -1990,9 +2004,17 @@ NSDictionary *hd_diag(void) {
     // Signature of this app, as the daemon's audit token sees it.
     for (NSString *key in @[@"application-identifier", @"com.apple.developer.team-identifier",
                             @"get-task-allow", @"platform-application",
+                            @"com.apple.developer.siri",
                             @"com.apple.private.security.no-sandbox"]) {
         [lines addObject:[NSString stringWithFormat:@"entitlement %@ = %@", key, SelfEntitlement(key)]];
     }
+    // siriactionsd refuses clients without the Siri entitlement, and NSXPCConnection
+    // reports that refusal as 4097. Free Apple ID profiles never carry it, so this
+    // line explains every subsequent connect failure before it happens.
+    if ([SelfEntitlement(@"com.apple.developer.siri") isEqualToString:@"(absent)"])
+        [lines addObject:@"entitlement com.apple.developer.siri MISSING — free/sideload "
+                          @"profiles cannot reach siriactionsd; expect 4097 (needs a paid "
+                          @"certificate with the Siri capability)"];
 
     NSString *carrierErr = nil;
     NSData *bm = nil;
