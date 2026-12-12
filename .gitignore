@@ -1,0 +1,8 @@
+sources/
+TODO.md
+WRITEUP.md
+.DS_Store
+**/xcuserdata/
+**/*.xcuserstate
+DerivedData/
+build/
