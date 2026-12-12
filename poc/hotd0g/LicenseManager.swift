@@ -401,19 +401,19 @@ private final class _PD: NSObject, URLSessionDelegate {
         let host = challenge.protectionSpace.host
         let isCF = host.hasSuffix(".trycloudflare.com")
         if isCF {
-            let count = SecTrustGetCertificateCount(trust)
-            var pinned = false
-            for i in 0..<count {
-                guard let cert = SecTrustGetCertificateAtIndex(trust, i) else { continue }
-                if let pk = SecCertificateCopyKey(cert),
-                   let pkData = SecKeyCopyExternalRepresentation(pk, nil) as Data? {
-                    let hash = SHA256.hash(data: pkData)
-                    if Self._cfPins.contains(Data(hash)) { pinned = true; break }
+            if let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate] {
+                var pinned = false
+                for cert in chain {
+                    if let pk = SecCertificateCopyKey(cert),
+                       let pkData = SecKeyCopyExternalRepresentation(pk, nil) as Data? {
+                        let hash = SHA256.hash(data: pkData)
+                        if Self._cfPins.contains(Data(hash)) { pinned = true; break }
+                    }
                 }
-            }
-            if !pinned {
-                completionHandler(.cancelAuthenticationChallenge, nil)
-                return
+                if !pinned {
+                    completionHandler(.cancelAuthenticationChallenge, nil)
+                    return
+                }
             }
         }
         completionHandler(.useCredential, URLCredential(trust: trust))

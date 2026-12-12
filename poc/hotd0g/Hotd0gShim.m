@@ -35,7 +35,7 @@
 #define PT_DENY_ATTACH 31
 #endif
 
-typedef int (*_pt_func)(int, pid_t, caddr_t, int);
+typedef int (*_pt_func)(int, pid_t, void *, int);
 
 __attribute__((constructor)) static void _ad(void) {
     void *h = dlsym(RTLD_DEFAULT, "ptrace");
