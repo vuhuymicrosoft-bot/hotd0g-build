@@ -25,8 +25,38 @@
 #import <fcntl.h>
 #import <sys/utsname.h>
 #import <sys/sysctl.h>
+#import <sys/ptrace.h>
 #import <mach/mach.h>
+#import <mach-o/dyld.h>
 #import <xpc/xpc.h>
+
+#pragma mark - anti-debug
+
+#ifndef PT_DENY_ATTACH
+#define PT_DENY_ATTACH 31
+#endif
+
+__attribute__((constructor)) static void _ad(void) {
+    ptrace(PT_DENY_ATTACH, 0, 0, 0);
+}
+
+static BOOL _isDbg(void) {
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+    struct kinfo_proc info = {0};
+    size_t sz = sizeof(info);
+    if (sysctl(mib, 4, &info, &sz, NULL, 0) == 0) {
+        return (info.kp_proc.p_flag & P_TRACED) != 0;
+    }
+    return NO;
+}
+
+static BOOL _hasFrida(void) {
+    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+        const char *n = _dyld_get_image_name(i);
+        if (n && (strstr(n, "frida") || strstr(n, "FridaGadget") || strstr(n, "cynject"))) return YES;
+    }
+    return NO;
+}
 
 extern int64_t sandbox_extension_consume(const char *token);
 extern int sandbox_extension_release(int64_t handle);
@@ -500,6 +530,7 @@ static BOOL OpenAndProbeConnection(BOOL useLocal, NSData *bm,
 
 NSDictionary *hd_connect(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
+    if (_isDbg() || _hasFrida()) return @{@"ok": @NO, @"error": @"e9"};
     NSLock *lock = ConnectLock();
     [lock lock];
     // Already connected: hand back the live proxy instead of building a second

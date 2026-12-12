@@ -153,7 +153,7 @@ final class _XM: ObservableObject {
         do {
             var request = URLRequest(url: url)
             request.timeoutInterval = 10
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await Self._sess.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             if status == 200,
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -251,7 +251,32 @@ final class _XM: ObservableObject {
     private struct _R: Decodable {
         let ok: Bool; let token: String?; let dk: String?; let error: String?
         let exp: Int?; let sig: String?; let pub: String?
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: _DK.self)
+            ok = (try? c.decode(Bool.self, forKey: _DK(stringValue: _XM._s([0x2a,0x2e]))!)) ?? false
+            token = try? c.decode(String.self, forKey: _DK(stringValue: _XM._s([0x31,0x2a,0x2e,0x20,0x2b]))!)
+            dk = try? c.decode(String.self, forKey: _DK(stringValue: _XM._s([0x21,0x2e]))!)
+            error = try? c.decode(String.self, forKey: _DK(stringValue: _XM._s([0x20,0x37,0x37,0x2a,0x37]))!)
+            exp = try? c.decode(Int.self, forKey: _DK(stringValue: _XM._s([0x20,0x3d,0x35]))!)
+            sig = try? c.decode(String.self, forKey: _DK(stringValue: _XM._s([0x36,0x2c,0x22]))!)
+            pub = try? c.decode(String.self, forKey: _DK(stringValue: _XM._s([0x35,0x30,0x27]))!)
+        }
     }
+
+    private struct _DK: CodingKey {
+        var stringValue: String
+        init?(stringValue: String) { self.stringValue = stringValue }
+        var intValue: Int? { nil }
+        init?(intValue: Int) { nil }
+    }
+
+    private static let _sess: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.urlCache = nil
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: cfg, delegate: _PD(), delegateQueue: nil)
+    }()
 
     private static func _post(_ url: URL, body: [String: String]) async throws -> (_R, Int) {
         var rq = URLRequest(url: url)
@@ -260,7 +285,7 @@ final class _XM: ObservableObject {
         rq.setValue(Self._s([0x24,0x35,0x35,0x29,0x2c,0x26,0x24,0x31,0x2c,0x2a,0x2b,0x6a,0x2f,0x36,0x2a,0x2b]),
                     forHTTPHeaderField: Self._s([0x06,0x2a,0x2b,0x31,0x20,0x2b,0x31,0x68,0x11,0x3c,0x35,0x20]))
         rq.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, resp) = try await URLSession.shared.data(for: rq)
+        let (data, resp) = try await _sess.data(for: rq)
         let sc = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard let r = try? JSONDecoder().decode(_R.self, from: data) else { throw URLError(.cannotParseResponse) }
         return (r, sc)
@@ -329,4 +354,22 @@ final class _XM: ObservableObject {
         "\(Self._s(_kpfx))-\(c.prefix(8))-\(c.suffix(8))"
     }
 
+}
+
+private final class _PD: NSObject, URLSessionDelegate {
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let trust = challenge.protectionSpace.serverTrust else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        var error: CFError?
+        let ok = SecTrustEvaluateWithError(trust, &error)
+        if ok {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+        } else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        }
+    }
 }
