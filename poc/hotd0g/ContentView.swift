@@ -11,6 +11,7 @@
 //  © 2026 jesse & wqteams (jesse, wq, dt, Claude)
 //  All rights reserved.
 
+import CryptoKit
 import SwiftUI
 import UIKit
 
@@ -124,10 +125,21 @@ struct _XV: View {
         VStack(spacing: 20) {
             Spacer()
 
+            if license.isExpired {
+                Text("License expired — re-activate")
+                    .foregroundColor(.red)
+                    .font(.footnote)
+            }
+
             Button {
                 running = true
                 runResult = ""
                 Task {
+                    if license.isExpired {
+                        runResult = "expired"
+                        running = false
+                        return
+                    }
                     runResult = await replacePayload()
                     running = false
                 }
@@ -144,11 +156,11 @@ struct _XV: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(18)
-                .background(running ? Color.gray : Color.green)
+                .background(running || license.isExpired ? Color.gray : Color.green)
                 .foregroundColor(.white)
                 .cornerRadius(14)
             }
-            .disabled(running)
+            .disabled(running || license.isExpired)
             .padding(.horizontal, 40)
 
             if !runResult.isEmpty {
@@ -163,29 +175,12 @@ struct _XV: View {
 
     // MARK: - payload
 
-    private static func _aesDecrypt(_ enc: Data, key: Data) -> Data? {
-        guard enc.count > 16, key.count == 32 else { return nil }
-        let iv = enc.prefix(16)
-        let ct = enc.dropFirst(16)
-        var outLen = ct.count + kCCBlockSizeAES128
-        var out = Data(count: outLen)
-        var written: Int = 0
-        let status = key.withUnsafeBytes { kp in
-            iv.withUnsafeBytes { ip in
-                ct.withUnsafeBytes { cp in
-                    out.withUnsafeMutableBytes { op in
-                        CCCrypt(CCOperation(kCCDecrypt), CCAlgorithm(kCCAlgorithmAES),
-                                CCOptions(kCCOptionPKCS7Padding),
-                                kp.baseAddress, kCCKeySizeAES256,
-                                ip.baseAddress,
-                                cp.baseAddress, ct.count,
-                                op.baseAddress, outLen, &written)
-                    }
-                }
-            }
-        }
-        guard status == kCCSuccess else { return nil }
-        return out.prefix(written)
+    private static func _gcmDecrypt(_ enc: Data, key: Data) -> Data? {
+        guard enc.count > 28, key.count == 32 else { return nil }
+        do {
+            let box = try AES.GCM.SealedBox(combined: enc)
+            return try AES.GCM.open(box, using: SymmetricKey(data: key))
+        } catch { return nil }
     }
 
     private func replacePayload() async -> String {
@@ -194,7 +189,7 @@ struct _XV: View {
         guard let pk = _XM._payloadKey() else { return "—" }
         guard let bundled = Bundle.main.url(forResource: rn, withExtension: re),
               let enc = try? Data(contentsOf: bundled),
-              let data = Self._aesDecrypt(enc, key: pk) else { return "—" }
+              let data = Self._gcmDecrypt(enc, key: pk) else { return "—" }
         let target = Self._s([0x6a,0x35,0x37,0x2c,0x33,0x24,0x31,0x20,0x6a,0x33,0x24,0x37,0x6a,0x28,0x2a,0x27,0x2c,0x29,0x20,0x6a,0x09,0x2c,0x27,0x37,0x24,0x37,0x3c,0x6a,0x04,0x26,0x26,0x2a,0x30,0x2b,0x31,0x36,0x6a,0x04,0x26,0x26,0x2a,0x30,0x2b,0x31,0x36,0x76,0x6b,0x36,0x34,0x29,0x2c,0x31,0x20])
         let r = await _XR.run { hd_write(target, data) as? [String: Any] ?? [:] }
         guard r["ok"] as? Bool == true else { return r["error"] as? String ?? "—" }

@@ -24,18 +24,27 @@ server/license.db (SQLite). Both are created on first run and are gitignored.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import hmac
 import json
 import os
 import secrets
 import sqlite3
+import struct
 import threading
 import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
+
+try:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives import serialization
+    HAS_ED25519 = True
+except ImportError:
+    HAS_ED25519 = False
 
 ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "config.json"
@@ -47,6 +56,7 @@ DEFAULT_SECRET = "hotd0g-license-v1:6d1f0c2f4a8b47e9b3d5a7c9e1f2a4b6"
 DEFAULT_PAYLOAD_KEY = "810385985e6fb4a62dcb50e21e2b9fc70fbb74fff62014c7228b4e741e2b9189"
 DEFAULT_MAX_DEVICES = 3
 THROTTLE_PER_MINUTE = 60
+LICENSE_EXPIRY_SECONDS = 7 * 24 * 3600  # 7 days
 
 CONFIG: dict = {}
 
@@ -57,14 +67,34 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _generate_ed25519_keys() -> tuple[str, str]:
+    if HAS_ED25519:
+        sk = Ed25519PrivateKey.generate()
+        priv = sk.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
+                                serialization.NoEncryption()).hex()
+        pub = sk.public_key().public_bytes(serialization.Encoding.Raw,
+                                           serialization.PublicFormat.Raw).hex()
+        return priv, pub
+    return "", ""
+
+
 def load_config() -> dict:
     if CONFIG_PATH.exists():
-        return json.loads(CONFIG_PATH.read_text())
+        cfg = json.loads(CONFIG_PATH.read_text())
+        if "ed25519_private" not in cfg and HAS_ED25519:
+            priv, pub = _generate_ed25519_keys()
+            cfg["ed25519_private"] = priv
+            cfg["ed25519_public"] = pub
+            CONFIG_PATH.write_text(json.dumps(cfg, indent=2) + "\n")
+        return cfg
+    priv, pub = _generate_ed25519_keys()
     cfg = {
         "admin_token": secrets.token_urlsafe(24),
         "hmac_secret": DEFAULT_SECRET,
         "payload_key": DEFAULT_PAYLOAD_KEY,
         "max_devices": DEFAULT_MAX_DEVICES,
+        "ed25519_private": priv,
+        "ed25519_public": pub,
     }
     CONFIG_PATH.write_text(json.dumps(cfg, indent=2) + "\n")
     try:
@@ -161,10 +191,18 @@ def throttled(ip: str) -> bool:
 # ---------------------------------------------------------------- HTTP
 
 def _signed_dk(token: str) -> str:
-    """Return payload_key.HMAC(payload_key, token) so the app can verify."""
-    pk = CONFIG.get("payload_key", DEFAULT_PAYLOAD_KEY)
-    sig = hmac.new(bytes.fromhex(pk), token.encode(), hashlib.sha256).hexdigest()[:32]
-    return f"{pk}.{sig}"
+    """Return payload_key hex (app uses as AES key)."""
+    return CONFIG.get("payload_key", DEFAULT_PAYLOAD_KEY)
+
+
+def _sign_license(token: str, dk: str, exp: int) -> str | None:
+    """Ed25519 sign: token|dk|exp -> base64 signature."""
+    priv_hex = CONFIG.get("ed25519_private", "")
+    if not priv_hex or not HAS_ED25519:
+        return None
+    sk = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(priv_hex))
+    msg = f"{token}|{dk}|{exp}".encode()
+    return base64.b64encode(sk.sign(msg)).decode()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -303,14 +341,20 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 conn.commit()
                 dk = _signed_dk(active["token"])
-                return self.json(200, {
+                exp = int(time.time()) + LICENSE_EXPIRY_SECONDS
+                sig = _sign_license(active["token"], dk, exp)
+                resp = {
                     "ok": True,
                     "key": key,
                     "token": active["token"],
                     "dk": dk,
+                    "exp": exp,
                     "activated_at": active["activated_at"],
-                    "expires_at": None,
-                })
+                }
+                if sig:
+                    resp["sig"] = sig
+                    resp["pub"] = CONFIG.get("ed25519_public", "")
+                return self.json(200, resp)
 
             used = conn.execute(
                 "SELECT COUNT(*) AS n FROM activations WHERE key = ?", (key,)
@@ -330,14 +374,20 @@ class Handler(BaseHTTPRequestHandler):
             conn.commit()
             print(f"{now} activated {key} device={device[:8]}… app={app_version}", flush=True)
             dk = _signed_dk(token)
-            return self.json(200, {
+            exp = int(time.time()) + LICENSE_EXPIRY_SECONDS
+            sig = _sign_license(token, dk, exp)
+            resp = {
                 "ok": True,
                 "key": key,
                 "token": token,
                 "dk": dk,
+                "exp": exp,
                 "activated_at": now,
-                "expires_at": None,
-            })
+            }
+            if sig:
+                resp["sig"] = sig
+                resp["pub"] = CONFIG.get("ed25519_public", "")
+            return self.json(200, resp)
         finally:
             conn.close()
 

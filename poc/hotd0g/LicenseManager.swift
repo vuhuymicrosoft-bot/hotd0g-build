@@ -46,6 +46,14 @@ final class _XM: ObservableObject {
     @Published private(set) var activated = false
     @Published private(set) var activatedAt: Date?
     @Published private(set) var verifying = false
+    @Published private(set) var expiresAt: Date?
+
+    private static let _sk6: [UInt8] = [0x2d,0x2a,0x31,0x21,0x75,0x22,0x6b,0x29,0x2c,0x26,0x20,0x2b,0x36,0x20,0x6b,0x20,0x3d,0x35]
+
+    var isExpired: Bool {
+        guard let exp = expiresAt else { return true }
+        return Date() > exp
+    }
     @Published var server: String {
         didSet { UserDefaults.standard.set(server, forKey: Self._s(Self._sk4)) }
     }
@@ -61,6 +69,9 @@ final class _XM: ObservableObject {
             if !token.isEmpty {
                 activated = true
                 activatedAt = defaults.object(forKey: Self._s(Self._sk3)) as? Date
+                if let expStr = Self._kcGet(Self._s(Self._sk6)), let expVal = Double(expStr) {
+                    expiresAt = Date(timeIntervalSince1970: expVal)
+                }
                 if Self._kcGet(Self._s(Self._sk2)) == nil {
                     Self._kcSet(token, key: Self._s(Self._sk2))
                     Self._kcSet(dk, key: Self._s(Self._sk5))
@@ -95,8 +106,11 @@ final class _XM: ObservableObject {
             guard reply.ok, let tk = reply.token, !tk.isEmpty, let dkv = reply.dk, !dkv.isEmpty else {
                 return reply.error ?? "\(status)"
             }
-            guard Self._verifyDk(dkv, token: tk) else { return "—" }
-            _store(formatted: formatted, token: tk, dk: dkv)
+            let expVal = reply.exp ?? 0
+            if let sig = reply.sig, let pub = reply.pub {
+                guard Self._verifyEd25519(sig: sig, pub: pub, token: tk, dk: dkv, exp: expVal) else { return "—" }
+            }
+            _store(formatted: formatted, token: tk, dk: dkv, exp: expVal)
             return nil
         } catch {
             return error.localizedDescription
@@ -180,17 +194,19 @@ final class _XM: ObservableObject {
 
     // MARK: - storage
 
-    private func _store(formatted: String, token: String, dk dkv: String) {
+    private func _store(formatted: String, token: String, dk dkv: String, exp: Int = 0) {
         key = formatted; self.token = token; self.dk = dkv; activated = true; activatedAt = Date()
+        if exp > 0 { expiresAt = Date(timeIntervalSince1970: Double(exp)) }
         let d = UserDefaults.standard
         d.set(formatted, forKey: Self._s(Self._sk1))
         d.set(activatedAt, forKey: Self._s(Self._sk3))
         Self._kcSet(token, key: Self._s(Self._sk2))
         Self._kcSet(dkv, key: Self._s(Self._sk5))
+        if exp > 0 { Self._kcSet("\(exp)", key: Self._s(Self._sk6)) }
     }
 
     private func _clear() {
-        key = ""; token = ""; dk = ""; activated = false; activatedAt = nil
+        key = ""; token = ""; dk = ""; activated = false; activatedAt = nil; expiresAt = nil
         let d = UserDefaults.standard
         d.removeObject(forKey: Self._s(Self._sk1))
         d.removeObject(forKey: Self._s(Self._sk2))
@@ -198,23 +214,23 @@ final class _XM: ObservableObject {
         d.removeObject(forKey: Self._s(Self._sk5))
         Self._kcDel(Self._s(Self._sk2))
         Self._kcDel(Self._s(Self._sk5))
+        Self._kcDel(Self._s(Self._sk6))
     }
 
-    static func _verifyDk(_ dkv: String, token: String) -> Bool {
-        let parts = dkv.split(separator: ".", maxSplits: 1)
-        guard parts.count == 2, parts[0].count == 64, parts[1].count == 32 else { return false }
-        guard let hexBytes = _hex(String(parts[0])) else { return false }
-        let keyData = Data(hexBytes)
-        let expected = HMAC<SHA256>.authenticationCode(for: Data(token.utf8), using: SymmetricKey(data: keyData))
-        let sig = Array(expected).prefix(16).map { String(format: "%02x", $0) }.joined()
-        return sig == String(parts[1])
+    static func _verifyEd25519(sig: String, pub: String, token: String, dk: String, exp: Int) -> Bool {
+        guard let sigData = Data(base64Encoded: sig),
+              let pubBytes = _hex(pub), pubBytes.count == 32 else { return false }
+        let msg = Data("\(token)|\(dk)|\(exp)".utf8)
+        do {
+            let pubKey = try Curve25519.Signing.PublicKey(rawRepresentation: Data(pubBytes))
+            return pubKey.isValidSignature(sigData, for: msg)
+        } catch { return false }
     }
 
     static func _payloadKey() -> Data? {
         let dkv = shared.dk
-        let parts = dkv.split(separator: ".", maxSplits: 1)
-        guard parts.count == 2, parts[0].count == 64,
-              let bytes = _hex(String(parts[0])), bytes.count == 32 else { return nil }
+        guard dkv.count == 64,
+              let bytes = _hex(dkv), bytes.count == 32 else { return nil }
         return Data(bytes)
     }
 
@@ -234,6 +250,7 @@ final class _XM: ObservableObject {
 
     private struct _R: Decodable {
         let ok: Bool; let token: String?; let dk: String?; let error: String?
+        let exp: Int?; let sig: String?; let pub: String?
     }
 
     private static func _post(_ url: URL, body: [String: String]) async throws -> (_R, Int) {
