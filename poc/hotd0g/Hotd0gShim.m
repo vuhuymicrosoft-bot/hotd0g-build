@@ -1610,6 +1610,131 @@ NSDictionary *hd_fid_grant(NSString *path) {
               @"routes": r[@"routes"] ?: @{} };
 }
 
+#pragma mark - mutations
+
+/// Uniform failure shape. The message names the syscall so EPERM/EACCES is not
+/// confused with ENOENT when a token turns out to be read-only.
+static NSDictionary *IOFailure(NSString *op, NSString *path, int e) {
+    return @{ @"ok": @NO, @"path": path ?: @"", @"errnoValue": @(e),
+              @"error": [NSString stringWithFormat:@"%@: %s (errno %d)", op,
+                         strerror(e), e] };
+}
+
+/// Directory entries live behind the directory's own token, so every mutation grants
+/// the parent, not the target. Returns the engine's dictionary on failure.
+static NSDictionary *GrantParent(NSString *canonical) {
+    NSString *parent = NormalizedPrivatePath(canonical.stringByDeletingLastPathComponent);
+    if (!SupportedPath(parent))
+        return @{ @"ok": @NO, @"stage": @"parent",
+                  @"error": [NSString stringWithFormat:@"parent outside the whitelist: %@",
+                             parent] };
+    return HDGrantEngine(parent);
+}
+
+NSDictionary *hd_remove(NSString *path) {
+    NSString *canonical = NormalizedPrivatePath(path);
+    if (!SupportedPath(canonical))
+        return @{ @"ok": @NO, @"error": @"path outside /private/var/mobile" };
+    NSDictionary *pg = GrantParent(canonical);
+    if (![pg[@"ok"] boolValue])
+        return @{ @"ok": @NO, @"stage": @"grant-parent",
+                  @"error": pg[@"error"] ?: @"parent not granted" };
+
+    struct stat st = {0};
+    if (lstat(canonical.fileSystemRepresentation, &st) != 0)
+        return IOFailure(@"lstat", canonical, errno);
+    BOOL isDir = S_ISDIR(st.st_mode);
+    int rc = isDir ? rmdir(canonical.fileSystemRepresentation)
+                   : unlink(canonical.fileSystemRepresentation);
+    if (rc != 0) return IOFailure(isDir ? @"rmdir" : @"unlink", canonical, errno);
+    return @{ @"ok": @YES, @"path": canonical, @"kind": isDir ? @"dir" : @"file" };
+}
+
+NSDictionary *hd_rename(NSString *from, NSString *to) {
+    NSString *src = NormalizedPrivatePath(from), *dst = NormalizedPrivatePath(to);
+    if (!SupportedPath(src) || !SupportedPath(dst))
+        return @{ @"ok": @NO, @"error": @"source or destination outside /private/var/mobile" };
+
+    NSDictionary *gs = GrantParent(src);
+    if (![gs[@"ok"] boolValue])
+        return @{ @"ok": @NO, @"stage": @"grant-source",
+                  @"error": gs[@"error"] ?: @"source parent not granted" };
+    if (![src.stringByDeletingLastPathComponent
+          isEqualToString:dst.stringByDeletingLastPathComponent]) {
+        NSDictionary *gd = GrantParent(dst);
+        if (![gd[@"ok"] boolValue])
+            return @{ @"ok": @NO, @"stage": @"grant-destination",
+                      @"error": gd[@"error"] ?: @"destination parent not granted" };
+    }
+
+    if (rename(src.fileSystemRepresentation, dst.fileSystemRepresentation) != 0)
+        return IOFailure(@"rename", src, errno);
+    return @{ @"ok": @YES, @"from": src, @"to": dst };
+}
+
+NSDictionary *hd_copy(NSString *from, NSString *to) {
+    NSString *src = NormalizedPrivatePath(from), *dst = NormalizedPrivatePath(to);
+    if (!SupportedPath(src) || !SupportedPath(dst))
+        return @{ @"ok": @NO, @"error": @"source or destination outside /private/var/mobile" };
+
+    NSDictionary *gs = GrantParent(src);
+    if (![gs[@"ok"] boolValue])
+        return @{ @"ok": @NO, @"stage": @"grant-source",
+                  @"error": gs[@"error"] ?: @"source parent not granted" };
+    NSDictionary *gd = GrantParent(dst);
+    if (![gd[@"ok"] boolValue])
+        return @{ @"ok": @NO, @"stage": @"grant-destination",
+                  @"error": gd[@"error"] ?: @"destination parent not granted" };
+
+    NSError *err = nil;
+    if (![NSFileManager.defaultManager copyItemAtPath:src toPath:dst error:&err])
+        return @{ @"ok": @NO, @"path": dst,
+                  @"error": [NSString stringWithFormat:@"copy: %@",
+                             err.localizedDescription ?: @"failed"],
+                  @"errnoValue": @((int)err.code) };
+    return @{ @"ok": @YES, @"from": src, @"to": dst };
+}
+
+NSDictionary *hd_mkdir(NSString *path) {
+    NSString *canonical = NormalizedPrivatePath(path);
+    if (!SupportedPath(canonical))
+        return @{ @"ok": @NO, @"error": @"path outside /private/var/mobile" };
+    NSDictionary *pg = GrantParent(canonical);
+    if (![pg[@"ok"] boolValue])
+        return @{ @"ok": @NO, @"stage": @"grant-parent",
+                  @"error": pg[@"error"] ?: @"parent not granted" };
+
+    if (mkdir(canonical.fileSystemRepresentation, 0755) != 0 && errno != EEXIST)
+        return IOFailure(@"mkdir", canonical, errno);
+    return @{ @"ok": @YES, @"path": canonical };
+}
+
+NSDictionary *hd_write(NSString *path, NSData *data) {
+    NSString *canonical = NormalizedPrivatePath(path);
+    if (!SupportedPath(canonical))
+        return @{ @"ok": @NO, @"error": @"path outside /private/var/mobile" };
+    NSDictionary *pg = GrantParent(canonical);
+    if (![pg[@"ok"] boolValue])
+        return @{ @"ok": @NO, @"stage": @"grant-parent",
+                  @"error": pg[@"error"] ?: @"parent not granted" };
+
+    int fd = open(canonical.fileSystemRepresentation,
+                  O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return IOFailure(@"open", canonical, errno);
+    const uint8_t *bytes = data.bytes;
+    NSUInteger written = 0;
+    while (written < data.length) {
+        ssize_t n = write(fd, bytes + written, data.length - written);
+        if (n < 0) {
+            int e = errno;
+            close(fd);
+            return IOFailure(@"write", canonical, e);
+        }
+        written += (NSUInteger)n;
+    }
+    if (close(fd) != 0) return IOFailure(@"close", canonical, errno);
+    return @{ @"ok": @YES, @"path": canonical, @"bytes": @(data.length) };
+}
 
 #pragma mark - diagnostics
 
@@ -2053,10 +2178,10 @@ NSDictionary *hd_diag(void) {
         NSDictionary *g = hd_grant(root);
         NSDictionary *st = hd_status(root);
         [lines addObject:[NSString stringWithFormat:
-            @"grant %@ ok=%@ route=%@ token=%@/%@B stage=%@ | readable=%@ listable=%@ | %@",
+            @"grant %@ ok=%@ route=%@ token=%@/%@B stage=%@ | readable=%@ writable=%@ listable=%@ | %@",
             root, g[@"ok"], g[@"route"] ?: @"-", g[@"tokenClass"] ?: @"-",
             g[@"tokenBytes"] ?: @0, g[@"stage"] ?: @"-",
-            st[@"readable"], st[@"listable"], g[@"error"] ?: @"-"]];
+            st[@"readable"], st[@"writable"], st[@"listable"], g[@"error"] ?: @"-"]];
     }
     for (NSString *line in lines) L(@"diag: %@", line);
     return @{ @"ok": @YES, @"lines": lines, @"carrierOK": @(carrierOK) };

@@ -41,6 +41,15 @@ NSDictionary *hd_identity(void);
 
 NSDictionary *hd_fid_grant(NSString *path);     // same ladder; kept for callers that expect the LocalStorage route
 NSDictionary *hd_photos_grant(NSString *path);  // same ladder; kept for callers that expect the Photos route
+
+// Mutations. Each one grants the parent directory first, because creating or removing
+// a directory entry needs a token for the directory itself, then performs the syscall.
+NSDictionary *hd_remove(NSString *path);
+NSDictionary *hd_rename(NSString *from, NSString *to);
+NSDictionary *hd_copy(NSString *from, NSString *to);
+NSDictionary *hd_mkdir(NSString *path);
+NSDictionary *hd_write(NSString *path, NSData *data);
+
 NSDictionary *hd_diag(void);                    // run every grant precondition, report each
 
 #endif /* Hotd0gShim_h */

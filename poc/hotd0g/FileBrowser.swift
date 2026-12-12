@@ -36,6 +36,31 @@ struct GrantInfo {
 private let mediaRoot = "/private/var/mobile/Media"
 private let containersRoot = "/private/var/mobile/Containers"
 
+/// Rename / duplicate / new-folder all end in "name a new directory entry", so they
+/// share one prompt sheet. `directory` is the parent that receives the entry.
+private struct NamePrompt: Identifiable {
+    enum Mode { case rename, duplicate, newFolder }
+    let id = UUID()
+    let mode: Mode
+    let directory: String
+    let original: String
+
+    var title: String {
+        switch mode {
+        case .rename: return "Rename"
+        case .duplicate: return "Duplicate"
+        case .newFolder: return "New Folder"
+        }
+    }
+    var initialText: String {
+        switch mode {
+        case .rename: return original
+        case .duplicate: return "\(original) copy"
+        case .newFolder: return "untitled folder"
+        }
+    }
+}
+
 /// Directory browser over the extension the shim already has.
 /// Each directory is granted on its own: resolveBookmarkData issues a per-path
 /// extension, so listing a child without granting it first comes back EPERM.
@@ -49,6 +74,10 @@ struct FileBrowserView: View {
     @State private var preview: FilePreview?
     @State private var reloadToken = 0
     @State private var totalEntries = 0
+    @State private var namePrompt: NamePrompt?
+    @State private var deleteTarget: BrowserEntry?
+    @State private var actionError: String?
+    @State private var busy = false
 
     var body: some View {
         List {
@@ -92,18 +121,34 @@ struct FileBrowserView: View {
                     Text("Empty").foregroundStyle(.secondary)
                 }
                 ForEach(entries) { entry in
-                    if entry.isDir {
-                        NavigationLink {
-                            FileBrowserView(startPath: entry.path)
-                        } label: {
-                            row(entry)
+                    Group {
+                        if entry.isDir {
+                            NavigationLink {
+                                FileBrowserView(startPath: entry.path)
+                            } label: {
+                                row(entry)
+                            }
+                        } else {
+                            Button {
+                                open(entry)
+                            } label: {
+                                row(entry)
+                            }
                         }
-                    } else {
+                    }
+                    .contextMenu { menu(for: entry) }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button(role: .destructive) {
+                            deleteTarget = entry
+                        } label: {
+                            Label("Delete", systemImage: "trash")
+                        }
                         Button {
-                            open(entry)
+                            prompt(.rename, for: entry)
                         } label: {
-                            row(entry)
+                            Label("Rename", systemImage: "pencil")
                         }
+                        .tint(.blue)
                     }
                 }
             } header: {
@@ -115,7 +160,16 @@ struct FileBrowserView: View {
         .navigationTitle((startPath as NSString).lastPathComponent)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        namePrompt = NamePrompt(mode: .newFolder, directory: startPath, original: "")
+                    } label: {
+                        Label("New Folder", systemImage: "folder.badge.plus")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
                 Button {
                     reloadToken += 1
                 } label: {
@@ -123,11 +177,58 @@ struct FileBrowserView: View {
                 }
             }
         }
+        .overlay {
+            if busy {
+                ProgressView()
+                    .padding(20)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            }
+        }
+        .disabled(busy)
         .task(id: reloadToken) {
             await load()
         }
         .sheet(item: $preview) { item in
-            FilePreviewSheet(item: item)
+            FilePreviewSheet(item: item) { reloadToken += 1 }
+        }
+        .sheet(item: $namePrompt) { p in
+            NamePromptSheet(prompt: p) { newName in commit(p, newName) }
+        }
+        .confirmationDialog("Delete \(deleteTarget?.name ?? "")?",
+                            isPresented: Binding(get: { deleteTarget != nil },
+                                                 set: { if !$0 { deleteTarget = nil } }),
+                            titleVisibility: .visible,
+                            presenting: deleteTarget) { entry in
+            Button("Delete", role: .destructive) { performDelete(entry) }
+        } message: { entry in
+            Text(entry.isDir ? "The folder and everything inside it is removed."
+                             : "The file is removed.")
+        }
+        .alert("Operation failed",
+               isPresented: Binding(get: { actionError != nil },
+                                    set: { if !$0 { actionError = nil } })) {
+            Button("OK", role: .cancel) { actionError = nil }
+        } message: {
+            Text(actionError ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private func menu(for entry: BrowserEntry) -> some View {
+        Button {
+            prompt(.rename, for: entry)
+        } label: {
+            Label("Rename", systemImage: "pencil")
+        }
+        Button {
+            prompt(.duplicate, for: entry)
+        } label: {
+            Label("Duplicate", systemImage: "doc.on.doc")
+        }
+        Button(role: .destructive) {
+            deleteTarget = entry
+        } label: {
+            Label("Delete", systemImage: "trash")
         }
     }
 
@@ -215,12 +316,73 @@ struct FileBrowserView: View {
         preview = FilePreview(path: entry.path, totalSize: entry.size, data: nil, error: nil)
         let path = entry.path
         Task { @MainActor in
-            let r = await ShimRunner.run { hd_read(path, 0, 4096) as? [String: Any] ?? [:] }
+            // 256 KB: enough for the editor to hold a whole plist or config file.
+            let r = await ShimRunner.run { hd_read(path, 0, 262144) as? [String: Any] ?? [:] }
             let ok = r["ok"] as? Bool ?? false
             let total = (r["size"] as? NSNumber)?.uint64Value ?? 0
             let data = r["data"] as? Data
             let err = ok ? nil : "read failed: errno \((r["errnoValue"] as? NSNumber)?.intValue ?? -1)"
             self.preview = FilePreview(path: path, totalSize: total, data: data, error: err)
+        }
+    }
+
+    private func prompt(_ mode: NamePrompt.Mode, for entry: BrowserEntry) {
+        namePrompt = NamePrompt(mode: mode,
+                                directory: (entry.path as NSString).deletingLastPathComponent,
+                                original: entry.name)
+    }
+
+    @MainActor
+    private func commit(_ p: NamePrompt, _ newName: String) {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !name.contains("/"), name != ".", name != ".." else {
+            actionError = "Invalid name: \(name)"
+            return
+        }
+        guard !busy else { return }
+        let dest = (p.directory as NSString).appendingPathComponent(name)
+        busy = true
+        Task { @MainActor in
+            let result = await ShimRunner.run { () -> [String: Any] in
+                switch p.mode {
+                case .rename:
+                    let src = (p.directory as NSString).appendingPathComponent(p.original)
+                    let r = hd_rename(src, dest) as? [String: Any] ?? [:]
+                    if r["ok"] as? Bool == true { ShimCache.forget(src, dest) }
+                    return r
+                case .duplicate:
+                    let src = (p.directory as NSString).appendingPathComponent(p.original)
+                    return hd_copy(src, dest) as? [String: Any] ?? [:]
+                case .newFolder:
+                    return hd_mkdir(dest) as? [String: Any] ?? [:]
+                }
+            }
+            busy = false
+            if result["ok"] as? Bool == true {
+                reloadToken += 1
+            } else {
+                actionError = result["error"] as? String ?? "operation failed"
+            }
+        }
+    }
+
+    @MainActor
+    private func performDelete(_ entry: BrowserEntry) {
+        guard !busy else { return }
+        busy = true
+        let path = entry.path
+        Task { @MainActor in
+            let result = await ShimRunner.run { () -> [String: Any] in
+                let r = hd_remove(path) as? [String: Any] ?? [:]
+                if r["ok"] as? Bool == true { ShimCache.forget(path) }
+                return r
+            }
+            busy = false
+            if result["ok"] as? Bool == true {
+                reloadToken += 1
+            } else {
+                actionError = result["error"] as? String ?? "delete failed"
+            }
         }
     }
 }
@@ -270,16 +432,32 @@ private func browseGrant(_ path: String) -> GrantInfo {
 
 struct FilePreviewSheet: View {
     let item: FilePreview
+    var onSaved: () -> Void = {}
 
     @Environment(\.dismiss) private var dismiss
     @State private var mode = 0
+    @State private var data: Data?
+    @State private var editing = false
+
+    init(item: FilePreview, onSaved: @escaping () -> Void = {}) {
+        self.item = item
+        self.onSaved = onSaved
+        _data = State(initialValue: item.data)
+    }
+
+    /// Editing is only safe when the read covered the whole file: writing back a
+    /// 256 KB prefix of a larger file would truncate it.
+    private var editableText: String? {
+        guard let data = data, UInt64(data.count) >= item.totalSize else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
 
     var body: some View {
         NavigationStack {
             Group {
                 if let error = item.error {
                     Text(error).foregroundStyle(.red).padding()
-                } else if let data = item.data {
+                } else if let data = data {
                     VStack(spacing: 0) {
                         Picker("View", selection: $mode) {
                             Text("Hex").tag(0)
@@ -304,6 +482,15 @@ struct FilePreviewSheet: View {
             .navigationTitle((item.path as NSString).lastPathComponent)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if editableText != nil {
+                        Button {
+                            editing = true
+                        } label: {
+                            Label("Edit", systemImage: "pencil")
+                        }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
                 }
@@ -315,6 +502,22 @@ struct FilePreviewSheet: View {
                         .truncationMode(.middle)
                 }
             }
+        }
+        .sheet(isPresented: $editing) {
+            TextEditorSheet(title: (item.path as NSString).lastPathComponent,
+                            path: item.path,
+                            initial: editableText ?? "") {
+                reloadPreview()
+                onSaved()
+            }
+        }
+    }
+
+    private func reloadPreview() {
+        let path = item.path
+        Task { @MainActor in
+            let r = await ShimRunner.run { hd_read(path, 0, 262144) as? [String: Any] ?? [:] }
+            if let d = r["data"] as? Data { data = d }
         }
     }
 
@@ -334,5 +537,124 @@ struct FilePreviewSheet: View {
             i += n
         }
         return out
+    }
+}
+
+/// Name prompt shared by rename, duplicate and new folder.
+private struct NamePromptSheet: View {
+    let prompt: NamePrompt
+    let commit: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var text: String
+
+    init(prompt: NamePrompt, commit: @escaping (String) -> Void) {
+        self.prompt = prompt
+        self.commit = commit
+        _text = State(initialValue: prompt.initialText)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Name", text: $text)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .font(.system(.body, design: .monospaced))
+            }
+            .navigationTitle(prompt.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !name.isEmpty else { return }
+                        commit(name)
+                        dismiss()
+                    }
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .presentationDetents([.height(200)])
+    }
+}
+
+/// Full-file text editor. Saving goes through hd_write, which grants the parent
+/// directory first, so a read-only token surfaces as EACCES/EPERM here.
+private struct TextEditorSheet: View {
+    let title: String
+    let path: String
+    let initial: String
+    let onSaved: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var text: String
+    @State private var saving = false
+    @State private var errorText: String?
+
+    init(title: String, path: String, initial: String, onSaved: @escaping () -> Void) {
+        self.title = title
+        self.path = path
+        self.initial = initial
+        self.onSaved = onSaved
+        _text = State(initialValue: initial)
+    }
+
+    var body: some View {
+        NavigationStack {
+            TextEditor(text: $text)
+                .font(.system(.body, design: .monospaced))
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .scrollContentBackground(.hidden)
+                .padding(4)
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { dismiss() }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        if saving {
+                            ProgressView()
+                        } else {
+                            Button("Save") { save() }
+                        }
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    if let e = errorText {
+                        Text(e)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.bar)
+                    }
+                }
+        }
+        .interactiveDismissDisabled(saving)
+    }
+
+    private func save() {
+        guard !saving else { return }
+        saving = true
+        errorText = nil
+        let payload = Data(text.utf8)
+        let target = path
+        Task { @MainActor in
+            let r = await ShimRunner.run { hd_write(target, payload) as? [String: Any] ?? [:] }
+            saving = false
+            if r["ok"] as? Bool == true {
+                onSaved()
+                dismiss()
+            } else {
+                errorText = r["error"] as? String ?? "save failed"
+            }
+        }
     }
 }
