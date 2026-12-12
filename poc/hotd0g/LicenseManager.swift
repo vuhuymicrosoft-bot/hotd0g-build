@@ -55,19 +55,19 @@ final class LicenseManager: ObservableObject {
     @Published private(set) var activatedAt: Date?
     @Published private(set) var verifying = false
     @Published var server: String {
-        didSet { UserDefaults.standard.set(server, forKey: _s(_sk4)) }
+        didSet { UserDefaults.standard.set(server, forKey: Self._s(Self._sk4)) }
     }
 
     private init() {
         let defaults = UserDefaults.standard
-        server = defaults.string(forKey: _s(Self._sk4)) ?? ""
-        if let stored = defaults.string(forKey: _s(Self._sk1)),
+        server = defaults.string(forKey: Self._s(Self._sk4)) ?? ""
+        if let stored = defaults.string(forKey: Self._s(Self._sk1)),
            let canonical = Self._canon(stored) {
             key = Self._fmt(canonical)
-            token = defaults.string(forKey: _s(Self._sk2)) ?? ""
+            token = defaults.string(forKey: Self._s(Self._sk2)) ?? ""
             if !token.isEmpty {
                 activated = true
-                activatedAt = defaults.object(forKey: _s(Self._sk3)) as? Date
+                activatedAt = defaults.object(forKey: Self._s(Self._sk3)) as? Date
             }
         }
     }
@@ -80,18 +80,18 @@ final class LicenseManager: ObservableObject {
 
     @MainActor
     func activate(_ input: String) async -> String? {
-        guard let canonical = Self._canon(input) else { return _s([0x0c,0x2b,0x33,0x24,0x29,0x2c,0x21]) }
+        guard let canonical = Self._canon(input) else { return Self._s([0x0c,0x2b,0x33,0x24,0x29,0x2c,0x21]) }
         let formatted = Self._fmt(canonical)
         let base = Self._norm(server)
-        guard !base.isEmpty else { return _s([0x0b,0x2a,0x65,0x36,0x20,0x37,0x33,0x20,0x37]) }
-        guard let url = URL(string: base + _s([0x6a,0x24,0x35,0x2c,0x6a,0x24,0x26,0x31,0x2c,0x33,0x24,0x31,0x20])) else {
-            return _s([0x0c,0x2b,0x33,0x24,0x29,0x2c,0x21,0x65,0x10,0x17,0x09])
+        guard !base.isEmpty else { return Self._s([0x0b,0x2a,0x65,0x36,0x20,0x37,0x33,0x20,0x37]) }
+        guard let url = URL(string: base + Self._s([0x6a,0x24,0x35,0x2c,0x6a,0x24,0x26,0x31,0x2c,0x33,0x24,0x31,0x20])) else {
+            return Self._s([0x0c,0x2b,0x33,0x24,0x29,0x2c,0x21,0x65,0x10,0x17,0x09])
         }
         do {
             let (reply, status) = try await Self._post(url, body: [
-                _s([0x2e,0x20,0x3c]): formatted,
-                _s([0x21,0x20,0x33,0x2c,0x26,0x20]): Self._devID,
-                _s([0x24,0x35,0x35]): Self._appVer,
+                Self._s([0x2e,0x20,0x3c]): formatted,
+                Self._s([0x21,0x20,0x33,0x2c,0x26,0x20]): Self._devID,
+                Self._s([0x24,0x35,0x35]): Self._appVer,
             ])
             guard reply.ok, let tk = reply.token, !tk.isEmpty else {
                 return reply.error ?? "\(status)"
@@ -107,14 +107,14 @@ final class LicenseManager: ObservableObject {
     func revalidate() async {
         guard activated, !token.isEmpty, !verifying else { return }
         let base = Self._norm(server)
-        guard !base.isEmpty, let url = URL(string: base + _s([0x6a,0x24,0x35,0x2c,0x6a,0x33,0x24,0x29,0x2c,0x21,0x24,0x31,0x20])) else { return }
+        guard !base.isEmpty, let url = URL(string: base + Self._s([0x6a,0x24,0x35,0x2c,0x6a,0x33,0x24,0x29,0x2c,0x21,0x24,0x31,0x20])) else { return }
         verifying = true
         defer { verifying = false }
         do {
             let (reply, status) = try await Self._post(url, body: [
-                _s([0x2e,0x20,0x3c]): key,
-                _s([0x31,0x2a,0x2e,0x20,0x2b]): token,
-                _s([0x21,0x20,0x33,0x2c,0x26,0x20]): Self._devID,
+                Self._s([0x2e,0x20,0x3c]): key,
+                Self._s([0x31,0x2a,0x2e,0x20,0x2b]): token,
+                Self._s([0x21,0x20,0x33,0x2c,0x26,0x20]): Self._devID,
             ])
             if !reply.ok, status == 403 || status == 404 { _clear() }
         } catch {}
@@ -124,8 +124,8 @@ final class LicenseManager: ObservableObject {
     func deactivate() async {
         if activated, !token.isEmpty {
             let base = Self._norm(server)
-            if !base.isEmpty, let url = URL(string: base + _s([0x6a,0x24,0x35,0x2c,0x6a,0x21,0x20,0x24,0x26,0x31,0x2c,0x33,0x24,0x31,0x20])) {
-                _ = try? await Self._post(url, body: [_s([0x2e,0x20,0x3c]): key, _s([0x31,0x2a,0x2e,0x20,0x2b]): token])
+            if !base.isEmpty, let url = URL(string: base + Self._s([0x6a,0x24,0x35,0x2c,0x6a,0x21,0x20,0x24,0x26,0x31,0x2c,0x33,0x24,0x31,0x20])) {
+                _ = try? await Self._post(url, body: [Self._s([0x2e,0x20,0x3c]): key, Self._s([0x31,0x2a,0x2e,0x20,0x2b]): token])
             }
         }
         _clear()
@@ -135,7 +135,7 @@ final class LicenseManager: ObservableObject {
     func ping() async -> String {
         let base = Self._norm(server)
         guard !base.isEmpty else { return "—" }
-        guard let url = URL(string: base + _s([0x6a,0x2d,0x20,0x24,0x29,0x31,0x2d])) else { return "—" }
+        guard let url = URL(string: base + Self._s([0x6a,0x2d,0x20,0x24,0x29,0x31,0x2d])) else { return "—" }
         do {
             var request = URLRequest(url: url)
             request.timeoutInterval = 10
@@ -143,7 +143,7 @@ final class LicenseManager: ObservableObject {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             if status == 200,
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               obj[_s([0x2a,0x2e])] as? Bool == true { return "OK" }
+               obj[Self._s([0x2a,0x2e])] as? Bool == true { return "OK" }
             return "\(status)"
         } catch { return error.localizedDescription }
     }
@@ -174,10 +174,10 @@ final class LicenseManager: ObservableObject {
 
     private static func _post(_ url: URL, body: [String: String]) async throws -> (_R, Int) {
         var rq = URLRequest(url: url)
-        rq.httpMethod = _s([0x15,0x0a,0x16,0x11])
+        rq.httpMethod = Self._s([0x15,0x0a,0x16,0x11])
         rq.timeoutInterval = 15
-        rq.setValue(_s([0x24,0x35,0x35,0x29,0x2c,0x26,0x24,0x31,0x2c,0x2a,0x2b,0x6a,0x2f,0x36,0x2a,0x2b]),
-                    forHTTPHeaderField: _s([0x06,0x2a,0x2b,0x31,0x20,0x2b,0x31,0x68,0x11,0x3c,0x35,0x20]))
+        rq.setValue(Self._s([0x24,0x35,0x35,0x29,0x2c,0x26,0x24,0x31,0x2c,0x2a,0x2b,0x6a,0x2f,0x36,0x2a,0x2b]),
+                    forHTTPHeaderField: Self._s([0x06,0x2a,0x2b,0x31,0x20,0x2b,0x31,0x68,0x11,0x3c,0x35,0x20]))
         rq.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, resp) = try await URLSession.shared.data(for: rq)
         let sc = (resp as? HTTPURLResponse)?.statusCode ?? 0
@@ -234,7 +234,7 @@ final class LicenseManager: ObservableObject {
 
     static func _canon(_ input: String) -> String? {
         var s = input.uppercased().filter { $0.isLetter || $0.isNumber }
-        let pfx = _s(_kpfx)
+        let pfx = Self._s(_kpfx)
         if s.hasPrefix(pfx) { s.removeFirst(pfx.count) }
         s = s.replacingOccurrences(of: "O", with: "0")
             .replacingOccurrences(of: "I", with: "1")
@@ -245,7 +245,7 @@ final class LicenseManager: ObservableObject {
     }
 
     static func _fmt(_ c: String) -> String {
-        "\(_s(_kpfx))-\(c.prefix(8))-\(c.suffix(8))"
+        "\(Self._s(_kpfx))-\(c.prefix(8))-\(c.suffix(8))"
     }
 
     private static func _mac(serial: String) -> String? {
