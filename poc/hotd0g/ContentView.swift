@@ -80,11 +80,11 @@ struct _XV: View {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(14)
-                    .background(gateLoading ? Color.gray : Color.accentColor)
+                    .background(gateLoading ? Color.gray : Color.blue)
                     .foregroundColor(.white)
                     .cornerRadius(10)
                 }
-                .disabled(gateLoading || license.server.trimmingCharacters(in: .whitespaces).isEmpty || gateKey.trimmingCharacters(in: .whitespaces).isEmpty)
+                .disabled(gateLoading)
 
                 if !gateError.isEmpty {
                     Text(gateError)
