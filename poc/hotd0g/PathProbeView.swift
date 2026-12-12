@@ -104,10 +104,34 @@ struct PathProbeView: View {
                             .font(.caption2.monospaced())
                             .foregroundStyle(.secondary)
                     }
+                    if let arrays = workaround["children"] as? [[String: Any]], !arrays.isEmpty {
+                        DisclosureGroup("Path component records (\(arrays.count))") {
+                            ForEach(Array(arrays.enumerated()), id: \.offset) { _, arr in
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("array \(hexKey(arr["key"])) · off \(hexKey(arr["off"]))")
+                                        .foregroundStyle(.secondary)
+                                    for (i, c) in (arr["children"] as? [[String: Any]] ?? []).enumerated() {
+                                        VStack(alignment: .leading, spacing: 0) {
+                                            Text("[\(i)] off \(hexKey(c["off"])) · \(hexType(c["type"])) · \(text(c["len"]))B")
+                                                .foregroundStyle(.secondary)
+                                            let t = text(c["text"])
+                                            if !t.isEmpty {
+                                                Text(t).textSelection(.enabled)
+                                            } else {
+                                                Text(text(c["preview"]))
+                                            }
+                                        }
+                                    }
+                                }
+                                .font(.caption2.monospaced())
+                            }
+                        }
+                    }
                     if let attempts = workaround["attempts"] as? [[String: Any]] {
                         ForEach(Array(attempts.enumerated()), id: \.offset) { _, a in
                             VStack(alignment: .leading, spacing: 1) {
-                                Text("key \(hexKey(a["key"])) · \(text(a["candidate"])) → \(text(a["state"]))")
+                                let child = (a["child"] as? NSNumber).map { " · child \(hexKey($0))" } ?? ""
+                                Text("key \(hexKey(a["key"]))\(child) · \(text(a["candidate"])) → \(text(a["state"]))")
                                 if a["targetOpenable"] != nil {
                                     Text("target=\(yesNo(a["targetOpenable"])) resolved=\(yesNo(a["resolvedOpenable"]))")
                                         .foregroundStyle(.secondary)
