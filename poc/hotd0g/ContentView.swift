@@ -18,23 +18,7 @@
 import SwiftUI
 import UIKit
 
-final class Console: ObservableObject {
-    @Published var output = ""
-
-    func start() {
-        hd_set_logger { [weak self] line in
-            let text = line ?? ""
-            DispatchQueue.main.async { self?.append(text) }
-        }
-    }
-
-    func append(_ line: String) {
-        output += line + "\n"
-    }
-}
-
 struct ContentView: View {
-    @StateObject private var console = Console()
     @ObservedObject private var license = LicenseManager.shared
     @State private var running = false
     @State private var runResult = ""
@@ -52,7 +36,6 @@ struct ContentView: View {
             }
         }
         .onAppear {
-            console.start()
             if license.activated {
                 Task { @MainActor in await license.revalidate() }
             }
@@ -174,21 +157,11 @@ struct ContentView: View {
 
             if !runResult.isEmpty {
                 Text(runResult)
-                    .font(.footnote)
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundColor(runResult == "OK" ? .green : .red)
             }
 
             Spacer()
-
-            ScrollView {
-                Text(console.output)
-                    .font(.system(.caption2, design: .monospaced))
-                    .foregroundColor(.secondary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal)
-            }
-            .frame(height: 180)
         }
     }
 
