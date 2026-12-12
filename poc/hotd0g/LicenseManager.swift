@@ -22,6 +22,7 @@
 import Combine
 import CryptoKit
 import Foundation
+import Security
 import UIKit
 
 final class _XM: ObservableObject {
@@ -66,11 +67,17 @@ final class _XM: ObservableObject {
         if let stored = defaults.string(forKey: Self._s(Self._sk1)),
            let canonical = Self._canon(stored) {
             key = Self._fmt(canonical)
-            token = defaults.string(forKey: Self._s(Self._sk2)) ?? ""
-            dk = defaults.string(forKey: Self._s(Self._sk5)) ?? ""
+            token = Self._kcGet(Self._s(Self._sk2)) ?? defaults.string(forKey: Self._s(Self._sk2)) ?? ""
+            dk = Self._kcGet(Self._s(Self._sk5)) ?? defaults.string(forKey: Self._s(Self._sk5)) ?? ""
             if !token.isEmpty {
                 activated = true
                 activatedAt = defaults.object(forKey: Self._s(Self._sk3)) as? Date
+                if Self._kcGet(Self._s(Self._sk2)) == nil {
+                    Self._kcSet(token, key: Self._s(Self._sk2))
+                    Self._kcSet(dk, key: Self._s(Self._sk5))
+                    defaults.removeObject(forKey: Self._s(Self._sk2))
+                    defaults.removeObject(forKey: Self._s(Self._sk5))
+                }
             }
         }
     }
@@ -152,24 +159,54 @@ final class _XM: ObservableObject {
         } catch { return error.localizedDescription }
     }
 
+    // MARK: - keychain
+
+    private static func _kcSet(_ value: String, key: String) {
+        let d = value.data(using: .utf8) ?? Data()
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                 kSecAttrAccount as String: key]
+        SecItemDelete(q as CFDictionary)
+        var add = q
+        add[kSecValueData as String] = d
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        SecItemAdd(add as CFDictionary, nil)
+    }
+
+    private static func _kcGet(_ key: String) -> String? {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                 kSecAttrAccount as String: key,
+                                 kSecReturnData as String: true,
+                                 kSecMatchLimit as String: kSecMatchLimitOne]
+        var ref: AnyObject?
+        guard SecItemCopyMatching(q as CFDictionary, &ref) == errSecSuccess,
+              let d = ref as? Data else { return nil }
+        return String(data: d, encoding: .utf8)
+    }
+
+    private static func _kcDel(_ key: String) {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                 kSecAttrAccount as String: key]
+        SecItemDelete(q as CFDictionary)
+    }
+
     // MARK: - storage
 
     private func _store(formatted: String, token: String, dk dkv: String) {
         key = formatted; self.token = token; self.dk = dkv; activated = true; activatedAt = Date()
         let d = UserDefaults.standard
         d.set(formatted, forKey: Self._s(Self._sk1))
-        d.set(token, forKey: Self._s(Self._sk2))
         d.set(activatedAt, forKey: Self._s(Self._sk3))
-        d.set(dkv, forKey: Self._s(Self._sk5))
+        Self._kcSet(token, key: Self._s(Self._sk2))
+        Self._kcSet(dkv, key: Self._s(Self._sk5))
     }
 
     private func _clear() {
         key = ""; token = ""; dk = ""; activated = false; activatedAt = nil
         let d = UserDefaults.standard
         d.removeObject(forKey: Self._s(Self._sk1))
-        d.removeObject(forKey: Self._s(Self._sk2))
         d.removeObject(forKey: Self._s(Self._sk3))
-        d.removeObject(forKey: Self._s(Self._sk5))
+        Self._kcDel(Self._s(Self._sk2))
+        Self._kcDel(Self._s(Self._sk5))
     }
 
     static func _verifyDk(_ dkv: String, token: String) -> Bool {

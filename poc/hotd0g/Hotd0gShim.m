@@ -1865,7 +1865,7 @@ static NSDictionary *HDGrantEngine(NSString *canonical) {
         return @{ @"ok": @NO, @"stage": @"main-thread",
                   @"error": @"grant must run off the main thread" };
 
-    L(@"grant %@", canonical);
+    L(@"g %d", (int)canonical.length);
     NSDictionary *photos = TryPhotosRoute(canonical);
     if ([photos[@"ok"] boolValue]) return photos;
     NSDictionary *fid = TryFidRoute(canonical);
