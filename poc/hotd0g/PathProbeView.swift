@@ -441,6 +441,21 @@ struct PathProbeView: View {
             let entries = (dict["tocEntries"] as? NSNumber)?.intValue ?? 0
             out += "copies of 0x2012: \(copies) · TOC entries: \(entries)\n\n"
         }
+        if let probe = dict["idProbe"] as? [String: Any] {
+            out += "[id namespace]\n"
+            for name in ["base", "target"] {
+                guard let d = probe[name] as? [String: Any] else { continue }
+                var line = "\(name): st_ino=\(text(d["st_ino"]))"
+                line += " file_id=\(text(d["file_id"]))"
+                if !text(d["st_ino_errno"]).isEmpty { line += " st_ino_errno=\(text(d["st_ino_errno"]))" }
+                if !text(d["file_id_errno"]).isEmpty { line += " file_id_errno=\(text(d["file_id_errno"]))" }
+                out += line + "\n"
+            }
+            for name in ["recordIDPath", "baseInoPath", "targetInoPath"] {
+                out += "\(name): \(text(probe[name]))\n"
+            }
+            out += "\n"
+        }
         if let attempts = dict["attempts"] as? [[String: Any]], !attempts.isEmpty {
             out += "[attempts \(attempts.count)]\n"
             for a in attempts {

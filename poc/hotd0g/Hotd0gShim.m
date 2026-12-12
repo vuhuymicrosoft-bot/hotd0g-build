@@ -1164,6 +1164,7 @@ static NSString *FPIDMake(NSString *blob, NSString *provider, NSString *domain, 
 
 #include <sys/syscall.h>
 #include <sys/mount.h>
+#include <sys/attr.h>
 
 #ifndef SYS_fsgetpath
 #define SYS_fsgetpath 557
@@ -1172,6 +1173,46 @@ static NSString *FPIDMake(NSString *blob, NSString *provider, NSString *domain, 
 /// fsgetpath(buf, buflen, fsid*, objid) -> length, or -1/errno.
 static long FsGetPath(char *buf, size_t len, fsid_t fsid, uint64_t objid) {
     return syscall(SYS_fsgetpath, buf, len, &fsid, objid);
+}
+
+/// The object ID the filesystem reports for a path. A bookmark's 0x2012 may use this
+/// number while st_ino uses a different, sandbox-visible one; both are reported so a
+/// forge can tell which namespace it has to write.
+static NSDictionary *HDProbeFileID(NSString *path) {
+    NSMutableDictionary *out = [NSMutableDictionary dictionary];
+    struct stat st = {0};
+    if (lstat(path.fileSystemRepresentation, &st) == 0)
+        out[@"st_ino"] = @((uint64_t)st.st_ino);
+    else
+        out[@"st_ino_errno"] = @(errno);
+
+    struct attrlist al = {0};
+    al.bitmapcount = ATTR_BIT_MAP_COUNT;
+    al.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_FILEID;
+    struct __attribute__((aligned(4), packed)) {
+        uint32_t length;
+        attribute_set_t returned;
+        uint64_t fileID;
+    } buf = {0};
+    if (getattrlist(path.fileSystemRepresentation, &al, &buf, sizeof(buf), 0) == 0) {
+        out[@"file_id"] = @(buf.fileID);
+        out[@"returned"] = @(buf.returned.commonattr);
+    } else {
+        out[@"file_id_errno"] = @(errno);
+    }
+    return out;
+}
+
+/// Name an object ID through fsgetpath on the mobile volume, or say which errno it hit.
+static NSString *HDObjectPath(uint64_t objid) {
+    struct statfs sfs;
+    if (statfs("/private/var/mobile", &sfs) != 0)
+        return [NSString stringWithFormat:@"statfs errno %d", errno];
+    char buf[PATH_MAX] = {0};
+    if (FsGetPath(buf, sizeof(buf), sfs.f_fsid, objid) < 0)
+        return [NSString stringWithFormat:@"errno %d", errno];
+    NSString *p = [NSString stringWithUTF8String:buf];
+    return p.length ? p : @"";
 }
 
 #pragma mark - inode sweep as a capability
@@ -2259,6 +2300,20 @@ NSDictionary *hd_probe_forged_bookmark(NSString *target) {
     };
 
     NSMutableArray *attempts = [NSMutableArray array];
+    // Control: a rebuild with no replacements. Every negative result below only means
+    // something if a byte-preserving rebuild still resolves to the same URL; if this
+    // fails, the container rewrite itself is what the daemon rejects.
+    NSString *noopErr = nil;
+    NSData *noop = RebuildLeaves(bm, @{}, @{}, &noopErr);
+    if (noop) {
+        NSMutableDictionary *a = [AttemptBookmark(noop, canonical) mutableCopy];
+        a[@"key"] = @(-9);
+        a[@"candidate"] = @"control: no-op rebuild";
+        [attempts addObject:a];
+    } else {
+        [attempts addObject:@{ @"key": @(-9), @"candidate": @"control: no-op rebuild",
+                               @"state": @"error", @"error": noopErr ?: @"rebuild failed" }];
+    }
     for (NSNumber *k in pathKeys) {
         uint32_t type = [recordType[k] unsignedIntValue];
         for (NSString *cand in variants(recordText[k] ?: @"")) {
@@ -2561,10 +2616,20 @@ NSDictionary *hd_probe_forged_bookmark(NSString *target) {
         [attempts addObject:a];
     }
 
+    // Which ID namespace the blob uses: 0x2012 is not st_ino on this build, so ask the
+    // volume both what the blob's ID names and what each path's object ID actually is.
+    NSDictionary *idProbe = @{
+        @"base": HDProbeFileID(base),
+        @"target": HDProbeFileID(canonical),
+        @"recordIDPath": HDObjectPath(idRec),
+        @"baseInoPath": HDObjectPath(baseIno),
+        @"targetInoPath": HDObjectPath(targetIno),
+    };
+
     BOOL won = VerifyOpenable(canonical);
     return @{ @"ok": @(won), @"target": canonical, @"base": base,
               @"records": records, @"pathKeys": pathKeys,
-              @"children": childrenDump, @"attempts": attempts,
+              @"children": childrenDump, @"attempts": attempts, @"idProbe": idProbe,
               @"idRecord": @(idRec), @"baseIno": @(baseIno), @"targetIno": @(targetIno),
               @"idOffsets": idOffsets, @"tocEntries": @(toc.count),
               @"openableAfter": @(won),
