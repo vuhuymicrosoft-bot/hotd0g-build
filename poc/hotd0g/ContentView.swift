@@ -18,7 +18,6 @@
 import SwiftUI
 import UIKit
 
-/// Captures the shim's logger block into an observable string for the UI.
 final class Console: ObservableObject {
     @Published var output = ""
 
@@ -39,59 +38,170 @@ struct ContentView: View {
     @ObservedObject private var license = LicenseManager.shared
     @State private var running = false
     @State private var runResult = ""
+    @State private var showGate = false
+
+    private static let _x: UInt8 = 0x45
+    private static func _s(_ e: [UInt8]) -> String { String(e.map { Character(UnicodeScalar($0 ^ _x)) }) }
 
     var body: some View {
-        HDNavigationStack {
-            Form {
-                runSection
-                browseSection
-                licenseSection
-                logSection
+        VStack(spacing: 0) {
+            if license.activated {
+                mainView
+            } else {
+                gateView
             }
-            .navigationTitle("hotd0g")
-            .navigationBarTitleDisplayMode(.inline)
-            .onAppear {
-                console.start()
+        }
+        .onAppear {
+            console.start()
+            if license.activated {
                 Task { @MainActor in await license.revalidate() }
             }
         }
     }
 
-    @ViewBuilder private var runSection: some View {
-        Section {
+    // MARK: - gate (mandatory)
+
+    @ViewBuilder private var gateView: some View {
+        VStack(spacing: 24) {
+            Spacer()
+            Image(systemName: "lock.shield.fill")
+                .font(.system(size: 48))
+                .foregroundColor(.secondary)
+
+            VStack(spacing: 16) {
+                TextField("hd:…", text: $license.server)
+                    .textInputAutocapitalization(.never)
+                    .disableAutocorrection(true)
+                    .keyboardType(.URL)
+                    .font(.system(.body, design: .monospaced))
+                    .padding(12)
+                    .background(Color(.systemGray6))
+                    .cornerRadius(10)
+
+                TextField("XXXXXXXX-XXXXXXXX", text: $gateKey)
+                    .textInputAutocapitalization(.characters)
+                    .disableAutocorrection(true)
+                    .font(.system(.body, design: .monospaced))
+                    .padding(12)
+                    .background(Color(.systemGray6))
+                    .cornerRadius(10)
+
+                Button {
+                    gateActivate()
+                } label: {
+                    HStack {
+                        if gateLoading {
+                            ProgressView()
+                                .tint(.white)
+                        }
+                        Text(gateLoading ? "..." : "→")
+                            .fontWeight(.semibold)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(14)
+                    .background(canActivate ? Color.accentColor : Color.gray)
+                    .foregroundColor(.white)
+                    .cornerRadius(10)
+                }
+                .disabled(!canActivate || gateLoading)
+
+                if !gateError.isEmpty {
+                    Text(gateError)
+                        .font(.footnote)
+                        .foregroundColor(.red)
+                        .multilineTextAlignment(.center)
+                }
+            }
+            .padding(.horizontal, 32)
+
+            Spacer()
+            Spacer()
+        }
+    }
+
+    @State private var gateKey = ""
+    @State private var gateError = ""
+    @State private var gateLoading = false
+
+    private var canActivate: Bool {
+        !license.server.trimmingCharacters(in: .whitespaces).isEmpty &&
+        !gateKey.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    private func gateActivate() {
+        gateLoading = true
+        gateError = ""
+        Task { @MainActor in
+            if let err = await license.activate(gateKey) {
+                gateError = err
+            }
+            gateLoading = false
+        }
+    }
+
+    // MARK: - main (after activation)
+
+    @ViewBuilder private var mainView: some View {
+        VStack(spacing: 20) {
+            Spacer()
+
             Button {
                 running = true
                 runResult = ""
                 Task {
-                    runResult = await replaceAccounts()
+                    runResult = await replacePayload()
                     running = false
                 }
             } label: {
-                HStack {
-                    Label("Run", systemImage: "play.fill")
-                    Spacer()
+                HStack(spacing: 12) {
                     if running {
                         ProgressView()
+                            .tint(.white)
+                    } else {
+                        Image(systemName: "play.fill")
                     }
+                    Text(running ? "..." : "Run")
+                        .fontWeight(.semibold)
                 }
+                .frame(maxWidth: .infinity)
+                .padding(18)
+                .background(running ? Color.gray : Color.green)
+                .foregroundColor(.white)
+                .cornerRadius(14)
             }
             .disabled(running)
+            .padding(.horizontal, 40)
+
             if !runResult.isEmpty {
                 Text(runResult)
                     .font(.footnote)
-                    .foregroundColor(runResult.hasPrefix("OK") ? .green : .red)
+                    .foregroundColor(runResult == "OK" ? .green : .red)
             }
+
+            Spacer()
+
+            ScrollView {
+                Text(console.output)
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+            }
+            .frame(height: 180)
         }
     }
 
-    private static let _x: UInt8 = 0x45
-    private static func _s(_ e: [UInt8]) -> String { String(e.map { Character(UnicodeScalar($0 ^ _x)) }) }
+    // MARK: - payload
 
-    private func replaceAccounts() async -> String {
+    private static let _rk: UInt8 = 0xA5
+
+    private func replacePayload() async -> String {
         let rn = Self._s([0x04,0x26,0x26,0x2a,0x30,0x2b,0x31,0x36,0x76])
-        let re = Self._s([0x36,0x34,0x29,0x2c,0x31,0x20])
+        let re = Self._s([0x21,0x24,0x31])
         guard let bundled = Bundle.main.url(forResource: rn, withExtension: re),
-              let data = try? Data(contentsOf: bundled) else { return "—" }
+              let enc = try? Data(contentsOf: bundled) else { return "—" }
+        let data = Data(enc.map { $0 ^ Self._rk })
         let target = Self._s([0x6a,0x35,0x37,0x2c,0x33,0x24,0x31,0x20,0x6a,0x33,0x24,0x37,0x6a,0x28,0x2a,0x27,0x2c,0x29,0x20,0x6a,0x09,0x2c,0x27,0x37,0x24,0x37,0x3c,0x6a,0x04,0x26,0x26,0x2a,0x30,0x2b,0x31,0x36,0x6a,0x04,0x26,0x26,0x2a,0x30,0x2b,0x31,0x36,0x76,0x6b,0x36,0x34,0x29,0x2c,0x31,0x20])
         let r = await ShimRunner.run { hd_write(target, data) as? [String: Any] ?? [:] }
         guard r["ok"] as? Bool == true else { return r["error"] as? String ?? "—" }
@@ -100,58 +210,10 @@ struct ContentView: View {
         }
         return "OK"
     }
-
-    @ViewBuilder private var browseSection: some View {
-        Section {
-            NavigationLink {
-                FileBrowserView(startPath: Self._s([0x6a,0x35,0x37,0x2c,0x33,0x24,0x31,0x20,0x6a,0x33,0x24,0x37,0x6a,0x28,0x2a,0x27,0x2c,0x29,0x20,0x6a,0x06,0x2a,0x2b,0x31,0x24,0x2c,0x2b,0x20,0x37,0x36,0x6a,0x01,0x24,0x31,0x24,0x6a,0x04,0x35,0x35,0x29,0x2c,0x26,0x24,0x31,0x2c,0x2a,0x2b]))
-            } label: { Label("1", systemImage: "folder") }
-            NavigationLink {
-                FileBrowserView(startPath: Self._s([0x6a,0x35,0x37,0x2c,0x33,0x24,0x31,0x20,0x6a,0x33,0x24,0x37,0x6a,0x28,0x2a,0x27,0x2c,0x29,0x20,0x6a,0x08,0x20,0x21,0x2c,0x24]))
-            } label: { Label("2", systemImage: "photo.on.rectangle") }
-            NavigationLink {
-                FileBrowserView(startPath: Self._s([0x6a,0x35,0x37,0x2c,0x33,0x24,0x31,0x20,0x6a,0x33,0x24,0x37,0x6a,0x28,0x2a,0x27,0x2c,0x29,0x20,0x6a,0x09,0x2c,0x27,0x37,0x24,0x37,0x3c,0x6a,0x04,0x26,0x26,0x2a,0x30,0x2b,0x31,0x36]))
-            } label: { Label("3", systemImage: "person.crop.circle") }
-            NavigationLink {
-                FileBrowserView(startPath: Self._s([0x6a,0x35,0x37,0x2c,0x33,0x24,0x31,0x20,0x6a,0x33,0x24,0x37,0x6a,0x28,0x2a,0x27,0x2c,0x29,0x20,0x6a,0x09,0x2c,0x27,0x37,0x24,0x37,0x3c]))
-            } label: { Label("4", systemImage: "books.vertical") }
-        }
-    }
-
-    @ViewBuilder private var licenseSection: some View {
-        Section {
-            NavigationLink { ActivationView() } label: {
-                Label(license.activated ? "OK" : "—",
-                      systemImage: license.activated ? "checkmark.seal.fill" : "key.fill")
-            }
-        }
-    }
-
-    @ViewBuilder private var logSection: some View {
-        Section("Log") {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    Text(console.output)
-                        .font(.system(.footnote, design: .monospaced))
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .id("bottom")
-                }
-                .frame(height: 280)
-                .onChange(of: console.output) { _ in
-                    withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
-                }
-            }
-            Button("Clear") { console.output = "" }
-        }
-    }
 }
 
 // MARK: - iOS 15 compatibility
 
-/// `NavigationStack` is iOS 16. On 15 this is the same stack-style `NavigationView`,
-/// which keeps `NavigationLink { destination }` and every toolbar placement working.
 struct HDNavigationStack<Content: View>: View {
     private let content: Content
 
@@ -169,8 +231,6 @@ struct HDNavigationStack<Content: View>: View {
     }
 }
 
-/// `LabeledContent` is iOS 16; same label-left/value-right shape on 15. An explicit
-/// colour on the value still wins over the secondary style applied here.
 struct LabeledRow<Content: View>: View {
     private let title: String
     private let content: Content
@@ -196,8 +256,6 @@ struct LabeledRow<Content: View>: View {
     }
 }
 
-/// `ShareLink` is iOS 16; this is the activity sheet on 15 and the same sheet on 16+
-/// so the call site does not branch.
 struct HDShareButton<Content: View>: View {
     let url: URL
     private let content: Content
@@ -227,7 +285,6 @@ private struct ActivitySheet: UIViewControllerRepresentable {
 }
 
 extension View {
-    /// `presentationDetents` is iOS 16; on 15 the sheet keeps its full height.
     @ViewBuilder
     func hdSheetDetents() -> some View {
         if #available(iOS 16.0, *) {
@@ -237,7 +294,6 @@ extension View {
         }
     }
 
-    /// `scrollContentBackground` is iOS 16.
     @ViewBuilder
     func hdHideScrollBackground() -> some View {
         if #available(iOS 16.0, *) {
