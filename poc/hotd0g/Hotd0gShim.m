@@ -428,7 +428,7 @@ NSDictionary *hd_connect(void) {
 }
 
 NSDictionary *hd_grant(NSString *path) {
-    if (!gProxy) {
+    if (!gProxy || gConnDead) {
         NSDictionary *c = hd_connect();
         // hd_connect can report a failed harness control while still holding a live
         // channel; the resolve call below is the real test, so only bail with no proxy.
@@ -590,6 +590,7 @@ static BOOL ResolveOnceTimeoutOnProxy(id proxy, NSData *bm, NSString **outURL, N
     // (a selector missing from this OS build is not a dead connection).
     if (proxy == gProxy && gConn && !gConnReady) {
         gConnReady = YES;
+        gConnDead = NO;   // a reply outranks a stale interruption flag
         ConnEvent(@"daemon replied to resolveBookmarkData (channel live)");
     }
     if (outURL) *outURL = url;
@@ -1103,7 +1104,7 @@ static NSDictionary<NSString *, NSNumber *> *BuildInoMap(void) {
 static unsigned long long ResolveInodeByWalk(NSString *path);
 
 NSDictionary *hd_fid_grant(NSString *path) {
-    if (!gProxy) hd_connect();
+    if (!gProxy || gConnDead) hd_connect();
     // A path the process can already stat needs no sweep: take the inode straight
     // from lstat. Building the 1.2M-entry map costs seconds and hundreds of MB;
     // after the first grant its children are stat'able, so browsing stays cheap.
@@ -1398,7 +1399,7 @@ NSDictionary *hd_photos_grant(NSString *path) {
     NSString *mediaRoot = @"/private/var/mobile/Media";
     NSString *containersRoot = @"/private/var/mobile/Containers";
     NSString *canonical = NormalizedPrivatePath([path stringByStandardizingPath]);
-    if (!gProxy) hd_connect();
+    if (!gProxy || gConnDead) hd_connect();
     NSData *carrier = nil;
     NSString *blob = nil, *domain = nil, *carrierErr = nil;
     if (!FPCarrier(&carrier, &blob, &domain, &carrierErr))
