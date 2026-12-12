@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// One row of `hd_list`, flattened so the UI never touches NSDictionary again.
 struct BrowserEntry: Identifiable, Hashable {
@@ -80,6 +81,7 @@ struct FileBrowserView: View {
     @State private var deleteTarget: BrowserEntry?
     @State private var actionError: String?
     @State private var busy = false
+    @State private var importing = false
 
     var body: some View {
         List {
@@ -165,6 +167,11 @@ struct FileBrowserView: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Menu {
                     Button {
+                        importing = true
+                    } label: {
+                        Label("Import from Files", systemImage: "square.and.arrow.down")
+                    }
+                    Button {
                         namePrompt = NamePrompt(mode: .newFolder, directory: startPath, original: "")
                     } label: {
                         Label("New Folder", systemImage: "folder.badge.plus")
@@ -217,6 +224,11 @@ struct FileBrowserView: View {
             Button("OK", role: .cancel) { actionError = nil }
         } message: {
             Text(actionError ?? "")
+        }
+        .fileImporter(isPresented: $importing,
+                      allowedContentTypes: [.data],
+                      allowsMultipleSelection: true) { result in
+            importFiles(result)
         }
     }
 
@@ -395,6 +407,63 @@ struct FileBrowserView: View {
                 actionError = result["error"] as? String ?? "delete failed"
             }
         }
+    }
+
+    /// Copy files picked in the document picker into the directory being browsed.
+    /// The read happens on the shim queue with the security scope held, so a large
+    /// file does not block the UI and the scope stays valid for the whole copy.
+    @MainActor
+    private func importFiles(_ result: Result<[URL], Error>) {
+        guard !busy else { return }
+        switch result {
+        case .failure(let e):
+            actionError = e.localizedDescription
+        case .success(let urls):
+            guard !urls.isEmpty else { return }
+            busy = true
+            let directory = startPath
+            Task { @MainActor in
+                var failure: String?
+                for url in urls {
+                    let outcome = await ShimRunner.run { () -> [String: Any] in
+                        let scoped = url.startAccessingSecurityScopedResource()
+                        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                        guard let data = try? Data(contentsOf: url) else {
+                            return ["ok": false,
+                                    "error": "cannot read \(url.lastPathComponent) from Files"]
+                        }
+                        let dest = uniqueDestination(directory: directory,
+                                                     name: url.lastPathComponent)
+                        return hd_write(dest, data) as? [String: Any] ?? [:]
+                    }
+                    if outcome["ok"] as? Bool != true {
+                        failure = outcome["error"] as? String ?? "import failed"
+                    }
+                }
+                busy = false
+                if let failure = failure {
+                    actionError = failure
+                } else {
+                    reloadToken += 1
+                }
+            }
+        }
+    }
+}
+
+/// `name` already taken in `directory` → "name 2.ext", "name 3.ext", … The exists
+/// check runs on the shim queue, where the directory's grant is already held.
+private func uniqueDestination(directory: String, name: String) -> String {
+    var candidate = (directory as NSString).appendingPathComponent(name)
+    if !(hd_status(candidate)["exists"] as? Bool ?? false) { return candidate }
+    let base = (name as NSString).deletingPathExtension
+    let ext = (name as NSString).pathExtension
+    var n = 2
+    while true {
+        let alt = ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)"
+        candidate = (directory as NSString).appendingPathComponent(alt)
+        if !(hd_status(candidate)["exists"] as? Bool ?? false) { return candidate }
+        n += 1
     }
 }
 
