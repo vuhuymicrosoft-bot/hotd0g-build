@@ -600,6 +600,7 @@ NSDictionary *hd_grant(NSString *path) {
         return @{ @"ok": @NO, @"stage": r[@"stage"] ?: @"grant",
                   @"tokenClass": r[@"tokenClass"] ?: @"none",
                   @"tokenBytes": r[@"tokenBytes"] ?: @0, @"handle": r[@"handle"] ?: @(-1),
+                  @"route": r[@"route"] ?: @"none",
                   @"before": before, @"after": hd_status(canonical),
                   @"routes": r[@"routes"] ?: @{},
                   @"error": r[@"error"] ?: @"grant failed" };
@@ -607,6 +608,7 @@ NSDictionary *hd_grant(NSString *path) {
               @"tokenClass": r[@"tokenClass"] ?: @"none",
               @"tokenBytes": r[@"tokenBytes"] ?: @0, @"handle": r[@"handle"] ?: @(-1),
               @"tokenPreview": r[@"tokenPreview"] ?: @"",
+              @"route": r[@"route"] ?: @"none",
               @"writable": @(access(canonical.fileSystemRepresentation, W_OK) == 0),
               @"routes": r[@"routes"] ?: @{},
               @"before": before, @"after": hd_status(canonical) };
@@ -2024,8 +2026,9 @@ NSDictionary *hd_diag(void) {
     }
 
     NSDictionary *grant = hd_grant(@"/private/var/mobile/Library/Mobile Documents");
-    [lines addObject:[NSString stringWithFormat:@"grant Mobile Documents ok=%@ stage=%@ error=%@",
-                      grant[@"ok"], grant[@"stage"] ?: @"-", grant[@"error"] ?: @"-"]];
+    [lines addObject:[NSString stringWithFormat:@"grant Mobile Documents ok=%@ route=%@ stage=%@ error=%@",
+                      grant[@"ok"], grant[@"route"] ?: @"-", grant[@"stage"] ?: @"-",
+                      grant[@"error"] ?: @"-"]];
 
     NSArray<NSString *> *roots = @[
         @"/private/var/mobile/Media",
@@ -2039,6 +2042,21 @@ NSDictionary *hd_diag(void) {
         NSDictionary *st = hd_status(root);
         [lines addObject:[NSString stringWithFormat:@"stat %@ — exists=%@ readable=%@ writable=%@ errno=%@",
                           root, st[@"exists"], st[@"readable"], st[@"writable"], st[@"errnoValue"]]];
+    }
+
+    // Exercise the real ladder on the roots the browser exposes, so the report shows
+    // which route wins and what the stat looks like after its token is consumed.
+    for (NSString *root in @[@"/private/var/mobile/Media",
+                             @"/private/var/mobile/Containers",
+                             @"/private/var/mobile/Library",
+                             @"/private/var/mobile/Containers/Data/Application"]) {
+        NSDictionary *g = hd_grant(root);
+        NSDictionary *st = hd_status(root);
+        [lines addObject:[NSString stringWithFormat:
+            @"grant %@ ok=%@ route=%@ token=%@/%@B stage=%@ | readable=%@ listable=%@ | %@",
+            root, g[@"ok"], g[@"route"] ?: @"-", g[@"tokenClass"] ?: @"-",
+            g[@"tokenBytes"] ?: @0, g[@"stage"] ?: @"-",
+            st[@"readable"], st[@"listable"], g[@"error"] ?: @"-"]];
     }
     for (NSString *line in lines) L(@"diag: %@", line);
     return @{ @"ok": @YES, @"lines": lines, @"carrierOK": @(carrierOK) };
