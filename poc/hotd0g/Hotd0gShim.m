@@ -127,11 +127,6 @@ static NSString *NormalizedPrivatePath(NSString *path) {
 /// real reason instead of just reporting another 4097.
 static NSString *SelfEntitlement(NSString *key);
 
-static BOOL HasSiriEntitlement(void) {
-    NSString *v = SelfEntitlement(@"com.apple.developer.siri");
-    return v.length && ![v isEqualToString:@"(absent)"];
-}
-
 #pragma mark - read-only filesystem primitives
 
 static NSString *ModeString(mode_t m) {
@@ -573,11 +568,11 @@ NSDictionary *hd_connect(void) {
         ConnEvent([NSString stringWithFormat:@"connect failed: %@", ladder ?: @"?"]);
         L(@"CONNECT failed: %@", ladder ?: err);
         [lock unlock];
-        BOOL noSiri = !HasSiriEntitlement();
-        NSString *why = noSiri
-            ? [NSString stringWithFormat:@"%@ — signature lacks com.apple.developer.siri "
-               @"(free/sideload profile; a paid certificate with the Siri capability is required)",
-               ladder ?: err ?: @"connect failed"]
+        BOOL adhoc = [SelfEntitlement(@"application-identifier") isEqualToString:@"(absent)"];
+        NSString *why = adhoc
+            ? [NSString stringWithFormat:@"%@ — ad-hoc signature (no application-identifier); "
+               @"siriactionsd rejects ad-hoc clients. Install with a development profile "
+               @"(a free Apple ID works)", ladder ?: err ?: @"connect failed"]
             : (ladder ?: err ?: @"connect failed");
         return @{ @"ok": @NO, @"protocolReal": @(hasReal),
                   @"control": @"none", @"error": why };
@@ -2008,13 +2003,14 @@ NSDictionary *hd_diag(void) {
                             @"com.apple.private.security.no-sandbox"]) {
         [lines addObject:[NSString stringWithFormat:@"entitlement %@ = %@", key, SelfEntitlement(key)]];
     }
-    // siriactionsd refuses clients without the Siri entitlement, and NSXPCConnection
-    // reports that refusal as 4097. Free Apple ID profiles never carry it, so this
-    // line explains every subsequent connect failure before it happens.
-    if ([SelfEntitlement(@"com.apple.developer.siri") isEqualToString:@"(absent)"])
-        [lines addObject:@"entitlement com.apple.developer.siri MISSING — free/sideload "
-                          @"profiles cannot reach siriactionsd; expect 4097 (needs a paid "
-                          @"certificate with the Siri capability)"];
+    // Testing on this device: a free Apple ID development profile reaches
+    // siriactionsd, while an ad-hoc/shared-certificate install gets 4097. The
+    // distinguishing fact is the presence of a real application-identifier, not
+    // com.apple.developer.siri (which a free profile does not carry either).
+    if ([SelfEntitlement(@"application-identifier") isEqualToString:@"(absent)"])
+        [lines addObject:@"signature is AD-HOC (no application-identifier) — siriactionsd "
+                          @"will reject it with 4097; install with a development profile "
+                          @"(free Apple ID is enough)"];
 
     NSString *carrierErr = nil;
     NSData *bm = nil;
