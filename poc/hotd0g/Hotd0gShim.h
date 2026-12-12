@@ -54,6 +54,15 @@ NSDictionary *hd_write(NSString *path, NSData *data);
 // values are { bundleId, name }. Installed-app lookup only, no file access.
 NSDictionary *hd_app_map(NSString *dir);
 
+// Exploration. Probe any absolute path without the /private/var/mobile whitelist:
+// every route is attempted, and the report says which one — if any — made the path
+// openable. Nothing outside the target is touched.
+NSDictionary *hd_probe_path(NSString *path);
+// Resolve LocalStorage `fid=` values in [from, to] (at most 512 per call) and report
+// each distinct path the provider returns, with whether it is then openable. This
+// maps what the local provider's namespace can name, not just the home root.
+NSDictionary *hd_fid_sweep(unsigned long long from, unsigned long long to);
+
 NSDictionary *hd_diag(void);                    // run every grant precondition, report each
 
 #endif /* Hotd0gShim_h */

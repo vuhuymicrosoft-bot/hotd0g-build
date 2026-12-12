@@ -1801,6 +1801,112 @@ NSDictionary *hd_app_map(NSString *dir) {
     return cachedMap;
 }
 
+#pragma mark - path probe
+
+/// Photos item path for any absolute target. M7C10's constants say the Photos
+/// provider root sits five levels under /private/var/mobile, so `..` five times
+/// names the home root; from there the target is reached by climbing to the common
+/// ancestor and descending. Whether the provider daemon normalises a climb past its
+/// own root is exactly what the probe measures.
+static NSString *PhotosItemFor(NSString *canonical) {
+    static NSString *const base = @"/private/var/mobile";
+    NSArray<NSString *> *b = base.pathComponents;
+    NSArray<NSString *> *t = canonical.pathComponents;
+    NSUInteger i = 0;
+    while (i < b.count && i < t.count && [b[i] isEqualToString:t[i]]) i++;
+    NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithObject:@"../../../../.."];
+    for (NSUInteger j = i; j < b.count; j++) [parts addObject:@".."];
+    for (NSUInteger j = i; j < t.count; j++) [parts addObject:t[j]];
+    return [parts componentsJoinedByString:@"/"];
+}
+
+/// Try every route on an arbitrary absolute path, with the whitelist off. Each route
+/// consumes whatever scope it receives, then the real question is asked: can this
+/// process open the path now?
+NSDictionary *hd_probe_path(NSString *path) {
+    NSString *canonical = NormalizedPrivatePath(path);
+    if (!canonical.length || ![canonical hasPrefix:@"/"])
+        return @{ @"ok": @NO, @"error": @"need an absolute path" };
+    if ([NSThread isMainThread])
+        return @{ @"ok": @NO, @"stage": @"main-thread", @"error": @"probe must run off the main thread" };
+    if (!gConn || gConnDead) {
+        NSDictionary *c = hd_connect();
+        if (!gConn)
+            return @{ @"ok": @NO, @"stage": @"connect",
+                      @"error": c[@"error"] ?: @"connect failed" };
+    }
+
+    struct stat st = {0};
+    BOOL statable = (lstat(canonical.fileSystemRepresentation, &st) == 0);
+    BOOL before = VerifyOpenable(canonical);
+
+    NSMutableDictionary *routes = [NSMutableDictionary dictionary];
+
+    NSString *item = PhotosItemFor(canonical);
+    NSMutableDictionary *ph = [(ProbeProviderItem(@"com.apple.mobileslideshow.PhotosFileProvider",
+                                                  @"", item) ?: @{}) mutableCopy];
+    ph[@"item"] = item;
+    ph[@"openableAfter"] = @(VerifyOpenable(canonical));
+    routes[@"photos"] = ph;
+
+    unsigned long long ino = statable ? (unsigned long long)st.st_ino : 0;
+    if (!ino && SupportedPath(canonical)) ino = WalkInode(canonical);
+    if (ino) {
+        NSMutableDictionary *fd =
+            [(ProbeProviderItem(@"com.apple.FileProvider.LocalStorage", @"",
+                                [NSString stringWithFormat:@"fid=%llu", ino]) ?: @{}) mutableCopy];
+        fd[@"fid"] = @(ino);
+        fd[@"openableAfter"] = @(VerifyOpenable(canonical));
+        routes[@"fid"] = fd;
+    } else {
+        routes[@"fid"] = @{ @"state": @"skip",
+                            @"error": @"inode unknown — lstat failed and the path is outside the walkable root" };
+    }
+
+    NSMutableDictionary *pl = [(TryPlainRoute(canonical) ?: @{}) mutableCopy];
+    pl[@"openableAfter"] = @(VerifyOpenable(canonical));
+    routes[@"plain"] = pl;
+
+    BOOL after = VerifyOpenable(canonical);
+    NSMutableArray *won = [NSMutableArray array];
+    for (NSString *k in @[@"photos", @"fid", @"plain"]) {
+        if ([routes[k][@"openableAfter"] boolValue]) [won addObject:k];
+    }
+    return @{ @"ok": @(before || after), @"path": canonical,
+              @"statable": @(statable), @"openableBefore": @(before),
+              @"openableAfter": @(after), @"won": won, @"routes": routes,
+              @"error": (before || after) ? @"" : @"no route made the path openable" };
+}
+
+/// Resolve a range of LocalStorage fids and report every distinct path the provider
+/// hands back. Unlike WalkInode, this starts nowhere in particular: it asks the
+/// provider to name whatever fids exist in its namespace, which is how a path outside
+/// the home root would show up if the provider can express one.
+NSDictionary *hd_fid_sweep(unsigned long long from, unsigned long long to) {
+    if ([NSThread isMainThread])
+        return @{ @"ok": @NO, @"stage": @"main-thread", @"error": @"sweep must run off the main thread" };
+    if (!gConn || gConnDead) hd_connect();
+    if (!gConn) return @{ @"ok": @NO, @"error": @"not connected" };
+    if (to < from) { unsigned long long t = to; to = from; from = t; }
+    if (to - from > 511) to = from + 511;   // one call stays bounded
+
+    NSMutableArray *hits = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (unsigned long long i = from; i <= to; i++) {
+        NSDictionary *r = ProbeProviderItem(@"com.apple.FileProvider.LocalStorage", @"",
+                                            [NSString stringWithFormat:@"fid=%llu", i]);
+        if (![r[@"state"] isEqualToString:@"granted"]) continue;
+        NSString *p = r[@"path"];
+        if (!p.length || [seen containsObject:p]) continue;
+        [seen addObject:p];
+        [hits addObject:@{ @"fid": @(i), @"path": p,
+                           @"tokenClass": r[@"tokenClass"] ?: @"none",
+                           @"tokenBytes": r[@"tokenBytes"] ?: @0,
+                           @"openable": @(VerifyOpenable(p)) }];
+    }
+    return @{ @"ok": @YES, @"from": @(from), @"to": @(to), @"hits": hits };
+}
+
 #pragma mark - diagnostics
 
 extern mach_port_t bootstrap_port;

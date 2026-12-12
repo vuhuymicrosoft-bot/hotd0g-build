@@ -73,6 +73,11 @@ struct ContentView: View {
                     } label: {
                         Label("Grant diagnostics", systemImage: "stethoscope")
                     }
+                    NavigationLink {
+                        PathProbeView()
+                    } label: {
+                        Label("Path probe (beyond /private/var/mobile)", systemImage: "scope")
+                    }
                 }
 
                 Section("Identity") {
