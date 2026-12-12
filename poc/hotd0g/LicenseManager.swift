@@ -100,7 +100,7 @@ final class _XM: ObservableObject {
                 return reply.error ?? "\(status)"
             }
             guard Self._verifyDk(dkv, token: tk) else { return "—" }
-            _store(formatted: formatted, token: tk, dk: dkv, server: base)
+            _store(formatted: formatted, token: tk, dk: dkv)
             return nil
         } catch {
             return error.localizedDescription
@@ -154,8 +154,8 @@ final class _XM: ObservableObject {
 
     // MARK: - storage
 
-    private func _store(formatted: String, token: String, dk dkv: String, server base: String) {
-        key = formatted; self.token = token; self.dk = dkv; activated = true; activatedAt = Date(); server = base
+    private func _store(formatted: String, token: String, dk dkv: String) {
+        key = formatted; self.token = token; self.dk = dkv; activated = true; activatedAt = Date()
         let d = UserDefaults.standard
         d.set(formatted, forKey: Self._s(Self._sk1))
         d.set(token, forKey: Self._s(Self._sk2))
