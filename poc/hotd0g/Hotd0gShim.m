@@ -53,8 +53,36 @@ static BOOL _isDbg(void) {
 static BOOL _hasFrida(void) {
     for (uint32_t i = 0; i < _dyld_image_count(); i++) {
         const char *n = _dyld_get_image_name(i);
-        if (n && (strstr(n, "frida") || strstr(n, "FridaGadget") || strstr(n, "cynject"))) return YES;
+        if (n && (strstr(n, "frida") || strstr(n, "FridaGadget") || strstr(n, "cynject")
+                  || strstr(n, "substrate") || strstr(n, "substitute"))) return YES;
     }
+    return NO;
+}
+
+static BOOL _hasDyldInject(void) {
+    const char *env = getenv("DYLD_INSERT_LIBRARIES");
+    return env != NULL && env[0] != '\0';
+}
+
+static BOOL _isJB(void) {
+    static const char *paths[] = {
+        "/Applications/Cydia.app",
+        "/Library/MobileSubstrate/MobileSubstrate.dylib",
+        "/usr/sbin/sshd",
+        "/etc/apt",
+        "/usr/bin/ssh",
+        "/private/var/lib/apt/",
+        "/private/var/lib/cydia",
+        "/private/var/stash",
+        NULL
+    };
+    for (int i = 0; paths[i]; i++) {
+        struct stat s;
+        if (stat(paths[i], &s) == 0) return YES;
+    }
+    if (access("/bin/bash", W_OK) == 0) return YES;
+    int fd = open("/private/jailbreak_test", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) { close(fd); unlink("/private/jailbreak_test"); return YES; }
     return NO;
 }
 
@@ -360,8 +388,8 @@ static void LoadFrameworks(void) {
     for (int i = 0; i < 5; i++) {
         void *h = dlopen(paths[i], RTLD_NOW);
         const char *base = strrchr(paths[i], '/') + 1;
-        L(@"dlopen %s -> %s", base, h ? "ok" : dlerror());
-        [summary addObject:[NSString stringWithFormat:@"%s=%s", base, h ? "ok" : "FAIL"]];
+        L(@"dl %s %d", base, h ? 1 : 0);
+        [summary addObject:[NSString stringWithFormat:@"%d", h ? 1 : 0]];
     }
     gLoadSummary = [summary componentsJoinedByString:@" "];
 }
@@ -431,7 +459,7 @@ static void AllowWrapperClass(NSXPCInterface *iface) {
         if (wrapper) [merged addObject:wrapper];
         if (merged.count) [iface setClasses:merged forSelector:sel argumentIndex:0 ofReply:YES];
     } @catch (NSException *e) {
-        L(@"AllowWrapperClass skipped: %@", e.reason ?: @"exception");
+        L(@"aw0 %@", e.reason ?: @"x");
     }
 }
 
@@ -452,7 +480,7 @@ static NSData *SelfProbeBookmark(void) {
 /// required — resolving our own path can legitimately come back without a new token.
 static BOOL ProbeConnectionReplies(id proxy, NSData *bm, NSTimeInterval timeout,
                                    NSString **outErr, long *outCode) {
-    if (!proxy || !bm.length) { if (outErr) *outErr = @"nothing to probe"; return NO; }
+    if (!proxy || !bm.length) { if (outErr) *outErr = @"e4"; return NO; }
     __block BOOL replied = NO;
     __block NSString *err = nil;
     __block long code = 0;
@@ -468,11 +496,11 @@ static BOOL ProbeConnectionReplies(id proxy, NSData *bm, NSTimeInterval timeout,
     }];
     if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW,
             (int64_t)(timeout * NSEC_PER_SEC))) != 0) {
-        if (outErr) *outErr = [NSString stringWithFormat:@"no reply within %.0fs", timeout];
+        if (outErr) *outErr = [NSString stringWithFormat:@"t%.0f", timeout];
         return NO;
     }
     if (outCode) *outCode = code;
-    if (!replied) { if (outErr) *outErr = @"no completion for resolveBookmarkData"; return NO; }
+    if (!replied) { if (outErr) *outErr = @"e5"; return NO; }
     if (err) { if (outErr) *outErr = err; return NO; }
     return YES;
 }
@@ -488,32 +516,30 @@ static BOOL OpenAndProbeConnection(BOOL useLocal, NSData *bm,
     gConnDead = NO;
 
     Class connCls = NSClassFromString(@"NSXPCConnection");
-    if (!connCls) { if (outErr) *outErr = @"NSXPCConnection absent"; return NO; }
+    if (!connCls) { if (outErr) *outErr = @"e6"; return NO; }
     OBF_XPC_SVC(_xsvc);
     id conn = [[connCls alloc] performSelector:NSSelectorFromString(@"initWithMachServiceName:options:")
                                     withObject:[NSString stringWithUTF8String:_xsvc]
                                     withObject:@(0)];
-    if (!conn) { if (outErr) *outErr = @"could not create NSXPCConnection"; return NO; }
+    if (!conn) { if (outErr) *outErr = @"e7"; return NO; }
     gConn = conn;
 
     Protocol *real = useLocal ? nil : NSProtocolFromString(@"VCVoiceShortcutManagerXPCInterface");
     NSXPCInterface *iface = real
         ? [NSXPCInterface interfaceWithProtocol:real]
         : [NSXPCInterface interfaceWithProtocol:@protocol(HDVoiceShortcuts)];
-    L(real ? @"interface built from REAL VCVoiceShortcutManagerXPCInterface"
-           : @"interface built from LOCAL HDVoiceShortcuts declaration");
+    L(real ? @"if1" : @"if0");
     AllowWrapperClass(iface);
     [gConn setRemoteObjectInterface:iface];
-    [gConn setInterruptionHandler:^{ gConnDead = YES; ConnEvent(@"connection INTERRUPTED"); L(@"!! INTERRUPTED"); }];
-    [gConn setInvalidationHandler:^{ gConnDead = YES; ConnEvent(@"connection INVALIDATED"); L(@"!! INVALIDATED"); }];
+    [gConn setInterruptionHandler:^{ gConnDead = YES; ConnEvent(@"ci"); L(@"ci"); }];
+    [gConn setInvalidationHandler:^{ gConnDead = YES; ConnEvent(@"cv"); L(@"cv"); }];
     [gConn resume];
-    ConnEvent(@"connection resumed");
-    L(@"xpc_connect -> resumed");
+    ConnEvent(@"cr");
+    L(@"cr");
 
     gProxy = [gConn remoteObjectProxyWithErrorHandler:^(NSError *e) {
-        ConnEvent([NSString stringWithFormat:@"proxy error %@ %ld %@", e.domain, (long)e.code,
-                   e.localizedDescription ?: @""]);
-        L(@"proxy error: %@ %ld %@", e.domain, (long)e.code, e.localizedDescription);
+        ConnEvent([NSString stringWithFormat:@"pe %ld", (long)e.code]);
+        L(@"pe %ld", (long)e.code);
     }];
 
     BOOL ok = ProbeConnectionReplies(gProxy, bm, 5, outErr, outCode);
@@ -530,14 +556,14 @@ static BOOL OpenAndProbeConnection(BOOL useLocal, NSData *bm,
 
 NSDictionary *hd_connect(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
-    if (_isDbg() || _hasFrida()) return @{@"ok": @NO, @"error": @"e9"};
+    if (_isDbg() || _hasFrida() || _hasDyldInject() || _isJB()) return @{@"ok": @NO, @"error": @"e9"};
     NSLock *lock = ConnectLock();
     [lock lock];
     // Already connected: hand back the live proxy instead of building a second
     // connection over the globals the first proxy still points at. Two concurrent
     // connects previously released gConn underneath an in-flight proxy and trapped.
     if (gProxy && gConn && gConnDead) {
-        ConnEvent(@"dropping dead connection before rebuild");
+        ConnEvent(@"d1");
         [gConn invalidate];
         gConn = nil;
         gProxy = nil;
@@ -672,8 +698,8 @@ static BOOL ResolveOnceTimeoutOnProxy(id proxy, NSData *bm, NSString **outURL, N
     }];
     if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW,
             (int64_t)(timeout * NSEC_PER_SEC))) != 0) {
-        if (proxy == gProxy) ConnEvent([NSString stringWithFormat:@"resolve NO REPLY within %.1fs", timeout]);
-        if (outErr) *outErr = [NSString stringWithFormat:@"no reply within %.2fs", timeout];
+        if (proxy == gProxy) ConnEvent([NSString stringWithFormat:@"r0 %.0f", timeout]);
+        if (outErr) *outErr = [NSString stringWithFormat:@"t%.0f", timeout];
         return NO;
     }
     // Any reply at all proves the channel works, even if the harness control did not
@@ -746,8 +772,8 @@ static BOOL HDResolveBookmark(NSData *bm, NSString **outURL, NSData **outScope,
     }];
     if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW,
             (int64_t)(timeout * NSEC_PER_SEC))) != 0) {
-        ConnEvent([NSString stringWithFormat:@"resolve NO REPLY within %.1fs", timeout]);
-        if (outErr) *outErr = @"resolveBookmarkData timeout";
+        ConnEvent([NSString stringWithFormat:@"r0 %.0f", timeout]);
+        if (outErr) *outErr = @"r1";
         return NO;
     }
     if (promiseScope.length) ConsumeScope(promiseScope);
@@ -2314,8 +2340,8 @@ static NSString *ProbeResolveAttempt(BOOL useLocal, unsigned long options,
     [conn setRemoteObjectInterface:iface];
     __block NSString *evt = nil;
     __block long code = 0;
-    [conn setInterruptionHandler:^{ evt = @"interrupted"; }];
-    [conn setInvalidationHandler:^{ evt = @"invalidated"; }];
+    [conn setInterruptionHandler:^{ evt = @"i0"; }];
+    [conn setInvalidationHandler:^{ evt = @"i1"; }];
     [conn resume];
     id proxy = [conn remoteObjectProxyWithErrorHandler:^(NSError *e) {
         code = (long)e.code;

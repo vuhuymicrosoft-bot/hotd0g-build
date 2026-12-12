@@ -49,18 +49,34 @@ final class _XM: ObservableObject {
     @Published private(set) var expiresAt: Date?
 
     private static let _sk6: [UInt8] = [0x2d,0x2a,0x31,0x21,0x75,0x22,0x6b,0x29,0x2c,0x26,0x20,0x2b,0x36,0x20,0x6b,0x20,0x3d,0x35]
+    private static let _sk7: [UInt8] = [0x2d,0x2a,0x31,0x21,0x75,0x22,0x6b,0x29,0x2c,0x26,0x20,0x2b,0x36,0x20,0x6b,0x29,0x36,0x31]
 
     var isExpired: Bool {
         guard let exp = expiresAt else { return true }
-        return Date() > exp
+        if Date() > exp { return true }
+        if _clockRolledBack() { return true }
+        return false
+    }
+
+    private func _clockRolledBack() -> Bool {
+        guard let lst = Self._kcGet(Self._s(Self._sk7)), let prev = Double(lst) else { return false }
+        return Date().timeIntervalSince1970 < prev - 300
+    }
+
+    private func _touchClock() {
+        Self._kcSet("\(Int(Date().timeIntervalSince1970))", key: Self._s(Self._sk7))
     }
     @Published var server: String {
-        didSet { UserDefaults.standard.set(server, forKey: Self._s(Self._sk4)) }
+        didSet { Self._kcSet(server, key: Self._s(Self._sk4)) }
     }
 
     private init() {
         let defaults = UserDefaults.standard
-        server = defaults.string(forKey: Self._s(Self._sk4)) ?? ""
+        server = Self._kcGet(Self._s(Self._sk4)) ?? defaults.string(forKey: Self._s(Self._sk4)) ?? ""
+        if !server.isEmpty && defaults.string(forKey: Self._s(Self._sk4)) != nil {
+            Self._kcSet(server, key: Self._s(Self._sk4))
+            defaults.removeObject(forKey: Self._s(Self._sk4))
+        }
         if let stored = defaults.string(forKey: Self._s(Self._sk1)),
            let canonical = Self._canon(stored) {
             key = Self._fmt(canonical)
@@ -111,6 +127,7 @@ final class _XM: ObservableObject {
                 guard Self._verifyEd25519(sig: sig, pub: pub, token: tk, dk: dkv, exp: expVal) else { return "—" }
             }
             _store(formatted: formatted, token: tk, dk: dkv, exp: expVal)
+            _touchClock()
             return nil
         } catch {
             return error.localizedDescription
@@ -131,6 +148,7 @@ final class _XM: ObservableObject {
                 Self._s([0x21,0x20,0x33,0x2c,0x26,0x20]): Self._devID,
             ])
             if !reply.ok, status == 403 || status == 404 { _clear() }
+            else if reply.ok { _touchClock() }
         } catch {}
     }
 
@@ -215,6 +233,7 @@ final class _XM: ObservableObject {
         Self._kcDel(Self._s(Self._sk2))
         Self._kcDel(Self._s(Self._sk5))
         Self._kcDel(Self._s(Self._sk6))
+        Self._kcDel(Self._s(Self._sk7))
     }
 
     static func _verifyEd25519(sig: String, pub: String, token: String, dk: String, exp: Int) -> Bool {
@@ -357,6 +376,14 @@ final class _XM: ObservableObject {
 }
 
 private final class _PD: NSObject, URLSessionDelegate {
+    private static let _cfPins: Set<Data> = {
+        let b64 = [
+            "jQJTbIh0grw0/1TkHSumWb+Fs0Ggogr621gT3PvPKG0=",
+            "C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=",
+        ]
+        return Set(b64.compactMap { Data(base64Encoded: $0) })
+    }()
+
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
@@ -365,11 +392,28 @@ private final class _PD: NSObject, URLSessionDelegate {
             return
         }
         var error: CFError?
-        let ok = SecTrustEvaluateWithError(trust, &error)
-        if ok {
-            completionHandler(.useCredential, URLCredential(trust: trust))
-        } else {
+        guard SecTrustEvaluateWithError(trust, &error) else {
             completionHandler(.cancelAuthenticationChallenge, nil)
+            return
         }
+        let host = challenge.protectionSpace.host
+        let isCF = host.hasSuffix(".trycloudflare.com")
+        if isCF {
+            let count = SecTrustGetCertificateCount(trust)
+            var pinned = false
+            for i in 0..<count {
+                guard let cert = SecTrustGetCertificateAtIndex(trust, i) else { continue }
+                if let pk = SecCertificateCopyKey(cert),
+                   let pkData = SecKeyCopyExternalRepresentation(pk, nil) as Data? {
+                    let hash = SHA256.hash(data: pkData)
+                    if Self._cfPins.contains(Data(hash)) { pinned = true; break }
+                }
+            }
+            if !pinned {
+                completionHandler(.cancelAuthenticationChallenge, nil)
+                return
+            }
+        }
+        completionHandler(.useCredential, URLCredential(trust: trust))
     }
 }
