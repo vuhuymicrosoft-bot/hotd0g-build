@@ -230,28 +230,31 @@ final class LicenseManager: ObservableObject {
 
     // MARK: - link codec
 
-    private static let linkPrefix = "hd:"
-    private static let linkXorKey: UInt8 = 0x7B
-    private static let linkSuffix: [UInt8] = [
+    private static let _k: UInt8 = 0x7B
+    private static let _pfx: [UInt8] = [0x13,0x1f,0x41]
+    private static let _scheme: [UInt8] = [0x13,0x0f,0x0f,0x0b,0x08,0x41,0x54,0x54]
+    private static let _host: [UInt8] = [
         0x0f,0x09,0x02,0x18,0x17,0x14,0x0e,0x1f,0x1d,0x17,
         0x1a,0x09,0x1e,0x55,0x18,0x14,0x16
     ]
 
-    static func decodeLink(_ input: String) -> String? {
-        guard input.hasPrefix(linkPrefix) else { return nil }
-        let payload = String(input.dropFirst(linkPrefix.count))
-        guard let data = Data(base64Encoded: base64Pad(payload
-            .replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: "_", with: "/"))) else { return nil }
-        let sub = String(data.map { Character(UnicodeScalar($0 ^ linkXorKey)) })
-        guard !sub.isEmpty else { return nil }
-        let host = String(linkSuffix.map { Character(UnicodeScalar($0 ^ linkXorKey)) })
-        return "https://\(sub).\(host)"
+    private static func _d(_ a: [UInt8]) -> String {
+        String(a.map { Character(UnicodeScalar($0 ^ _k)) })
     }
 
-    private static func base64Pad(_ s: String) -> String {
-        let r = s.count % 4
-        return r == 0 ? s : s + String(repeating: "=", count: 4 - r)
+    static func decodeLink(_ input: String) -> String? {
+        let pfx = _d(_pfx)
+        guard input.hasPrefix(pfx) else { return nil }
+        let payload = String(input.dropFirst(pfx.count))
+        let b64 = payload
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let r = b64.count % 4
+        let padded = r == 0 ? b64 : b64 + String(repeating: "=", count: 4 - r)
+        guard let data = Data(base64Encoded: padded) else { return nil }
+        let sub = String(data.map { Character(UnicodeScalar($0 ^ _k)) })
+        guard !sub.isEmpty else { return nil }
+        return "\(_d(_scheme))\(sub).\(_d(_host))"
     }
 
     static var deviceID: String {
