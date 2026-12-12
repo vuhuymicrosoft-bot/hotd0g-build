@@ -16,9 +16,11 @@ struct PathProbeView: View {
 
     private static let presets = [
         "/private/var", "/private/var/root", "/private/var/db",
-        "/private/var/containers", "/private/etc", "/private/etc/hosts",
-        "/private/preboot", "/System/Library", "/usr/lib",
-        "/Applications", "/Library", "/"
+        "/private/var/containers", "/private/var/containers/Bundle",
+        "/private/var/containers/Bundle/Application",
+        "/private/var/containers/Shared/SystemGroup",
+        "/private/etc", "/private/etc/hosts", "/private/preboot",
+        "/System/Library", "/usr/lib", "/Applications", "/Library", "/"
     ]
 
     var body: some View {

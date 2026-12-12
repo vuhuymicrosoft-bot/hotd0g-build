@@ -69,6 +69,11 @@ struct ContentView: View {
                         Label("Library", systemImage: "books.vertical")
                     }
                     NavigationLink {
+                        FileBrowserView(startPath: "/private/var/containers")
+                    } label: {
+                        Label("System Containers (var/containers)", systemImage: "shippingbox")
+                    }
+                    NavigationLink {
                         DiagnosticsView()
                     } label: {
                         Label("Grant diagnostics", systemImage: "stethoscope")

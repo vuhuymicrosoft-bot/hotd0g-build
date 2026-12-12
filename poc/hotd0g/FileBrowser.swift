@@ -42,10 +42,12 @@ struct GrantInfo {
 private let mediaRoot = "/private/var/mobile/Media"
 private let containersRoot = "/private/var/mobile/Containers"
 
-/// Both app-container roots list UUIDs as their directory names.
+/// Both app-container roots list UUIDs as their directory names, and the system
+/// container root spells "containers" lowercase.
 private func isApplicationDir(_ path: String) -> Bool {
-    path.hasSuffix("/Containers/Data/Application")
-        || path.hasSuffix("/Containers/Bundle/Application")
+    let lower = path.lowercased()
+    return lower.hasSuffix("/containers/data/application")
+        || lower.hasSuffix("/containers/bundle/application")
 }
 
 /// Rename / duplicate / new-folder all end in "name a new directory entry", so they
@@ -495,9 +497,11 @@ private func browseGrant(_ path: String) -> GrantInfo {
 
     let inMedia = path == mediaRoot || path.hasPrefix(mediaRoot + "/")
     let inContainers = path.hasPrefix(containersRoot + "/")
+    let systemContainers = "/private/var/containers"
+    let inSystemContainers = path == systemContainers || path.hasPrefix(systemContainers + "/")
     let route: String
     let raw: [String: Any]
-    if inMedia || inContainers {
+    if inMedia || inContainers || inSystemContainers {
         route = "PhotosFileProvider"
         raw = hd_photos_grant(path) as? [String: Any] ?? [:]
     } else {

@@ -127,6 +127,9 @@ static NSString *NormalizedPrivatePath(NSString *path) {
 /// real reason instead of just reporting another 4097.
 static NSString *SelfEntitlement(NSString *key);
 
+/// Defined with the path probe; the Photos route builds the same relative item.
+static NSString *PhotosItemFor(NSString *canonical);
+
 #pragma mark - read-only filesystem primitives
 
 static NSString *ModeString(mode_t m) {
@@ -1330,8 +1333,10 @@ static void CacheInode(NSString *path, unsigned long long ino) {
     [lock unlock];
 }
 
-/// M7C10's whitelist. Everything the grant engine touches lives under it; anything else
-/// is refused before a bookmark is built.
+/// M7C10's whitelist, plus the system container root: app bundles live under
+/// /private/var/containers/Bundle/Application, outside the home data root, and the
+/// same Photos traversal can name them. Everything else stays refused until the
+/// path probe proves a route can reach it.
 static BOOL SupportedPath(NSString *canonical) {
     return [canonical isEqualToString:@"/private/var/mobile"]
         || [canonical isEqualToString:@"/private/var/mobile/Containers"]
@@ -1339,7 +1344,9 @@ static BOOL SupportedPath(NSString *canonical) {
         || [canonical isEqualToString:@"/private/var/mobile/Media"]
         || [canonical hasPrefix:@"/private/var/mobile/Media/"]
         || [canonical isEqualToString:@"/private/var/mobile/Library"]
-        || [canonical hasPrefix:@"/private/var/mobile/Library/"];
+        || [canonical hasPrefix:@"/private/var/mobile/Library/"]
+        || [canonical isEqualToString:@"/private/var/containers"]
+        || [canonical hasPrefix:@"/private/var/containers/"];
 }
 
 /// Does the process itself have access now? This, not the token, is the real test:
@@ -1366,6 +1373,9 @@ static BOOL VerifyOpenable(NSString *canonical) {
 /// names the child's inode without a stat. Nothing is written.
 static unsigned long long WalkInode(NSString *canonical) {
     if (!SupportedPath(canonical)) return 0;
+    // The walk is anchored at the home root; anything else has no starting inode.
+    if (![canonical isEqualToString:@"/private/var/mobile"] &&
+        ![canonical hasPrefix:@"/private/var/mobile/"]) return 0;
 
     NSNumber *cached = CachedInode(canonical);
     if (cached.unsignedLongLongValue) return cached.unsignedLongLongValue;
@@ -1465,6 +1475,11 @@ static NSDictionary *TryPhotosRoute(NSString *canonical) {
     } else if ([canonical hasPrefix:[containersRoot stringByAppendingString:@"/"]]) {
         item = [@"../../../../" stringByAppendingString:
                 [canonical substringFromIndex:containersRoot.length + 1]];
+    } else if ([canonical hasPrefix:@"/private/var/"]) {
+        // Library and the system container root: climb from the Photos root to the
+        // common ancestor, then descend. Whether the daemon lets the item path cross
+        // above its own root is what decides; the caller still verifies the open.
+        item = PhotosItemFor(canonical);
     } else {
         return @{ @"ok": @NO, @"skip": @YES, @"error": @"not a Media/Containers path" };
     }
@@ -1542,7 +1557,8 @@ static NSDictionary *TryPlainRoute(NSString *canonical) {
 static NSDictionary *HDGrantEngine(NSString *canonical) {
     if (!SupportedPath(canonical))
         return @{ @"ok": @NO, @"stage": @"path",
-                  @"error": @"path must be under /private/var/mobile/{Media,Containers,Library}" };
+                  @"error": @"path must be under /private/var/mobile/{Media,Containers,Library} "
+                            @"or /private/var/containers" };
     if (!gConn || gConnDead) {
         NSDictionary *c = hd_connect();
         if (!gConn)
@@ -2345,7 +2361,9 @@ NSDictionary *hd_diag(void) {
     for (NSString *root in @[@"/private/var/mobile/Media",
                              @"/private/var/mobile/Containers",
                              @"/private/var/mobile/Library",
-                             @"/private/var/mobile/Containers/Data/Application"]) {
+                             @"/private/var/mobile/Containers/Data/Application",
+                             @"/private/var/containers",
+                             @"/private/var/containers/Bundle/Application"]) {
         NSDictionary *g = hd_grant(root);
         NSDictionary *st = hd_status(root);
         [lines addObject:[NSString stringWithFormat:
