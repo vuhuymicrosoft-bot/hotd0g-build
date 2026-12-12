@@ -39,7 +39,7 @@ private let containersRoot = "/private/var/mobile/Containers"
 /// Rename / duplicate / new-folder all end in "name a new directory entry", so they
 /// share one prompt sheet. `directory` is the parent that receives the entry.
 private struct NamePrompt: Identifiable {
-    enum Mode { case rename, duplicate, newFolder }
+    enum Mode { case rename, duplicate, newFolder, newFile }
     let id = UUID()
     let mode: Mode
     let directory: String
@@ -50,6 +50,7 @@ private struct NamePrompt: Identifiable {
         case .rename: return "Rename"
         case .duplicate: return "Duplicate"
         case .newFolder: return "New Folder"
+        case .newFile: return "New File"
         }
     }
     var initialText: String {
@@ -57,6 +58,7 @@ private struct NamePrompt: Identifiable {
         case .rename: return original
         case .duplicate: return "\(original) copy"
         case .newFolder: return "untitled folder"
+        case .newFile: return "untitled.txt"
         }
     }
 }
@@ -166,6 +168,11 @@ struct FileBrowserView: View {
                         namePrompt = NamePrompt(mode: .newFolder, directory: startPath, original: "")
                     } label: {
                         Label("New Folder", systemImage: "folder.badge.plus")
+                    }
+                    Button {
+                        namePrompt = NamePrompt(mode: .newFile, directory: startPath, original: "")
+                    } label: {
+                        Label("New File", systemImage: "doc.badge.plus")
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -355,6 +362,10 @@ struct FileBrowserView: View {
                     return hd_copy(src, dest) as? [String: Any] ?? [:]
                 case .newFolder:
                     return hd_mkdir(dest) as? [String: Any] ?? [:]
+                case .newFile:
+                    // hd_write grants the parent, so an empty write is the whole
+                    // creation path: O_WRONLY|O_CREAT|O_TRUNC.
+                    return hd_write(dest, Data()) as? [String: Any] ?? [:]
                 }
             }
             busy = false
