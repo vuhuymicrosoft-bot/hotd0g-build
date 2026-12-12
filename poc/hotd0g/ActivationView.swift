@@ -67,7 +67,7 @@ struct ActivationView: View {
 
     @ViewBuilder private var serverSection: some View {
         Section {
-            TextField("https://…trycloudflare.com", text: $license.server)
+            TextField("hd:… or https://…", text: $license.server)
                 .textInputAutocapitalization(.never)
                 .disableAutocorrection(true)
                 .keyboardType(.URL)
@@ -82,9 +82,8 @@ struct ActivationView: View {
         } header: {
             Text("Server")
         } footer: {
-            Text("Leave the address empty to validate keys on-device with the embedded "
-                 + "HMAC instead. A trycloudflare quick tunnel changes hostname every "
-                 + "restart, so paste the current URL from license_server.py / cloudflared.")
+            Text("Paste the hd: link from the server console, or a full URL. "
+                 + "Leave empty for offline HMAC-only validation.")
         }
     }
 

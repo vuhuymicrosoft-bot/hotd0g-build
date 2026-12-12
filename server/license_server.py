@@ -448,10 +448,25 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
 
 
+def encode_link(url: str) -> str:
+    """Encode a trycloudflare URL into the hd: format the app accepts."""
+    import base64 as _b64
+    import re as _re
+    m = _re.match(r"https?://([^./]+)\.trycloudflare\.com/?$", url.strip())
+    if not m:
+        return url
+    sub = m.group(1).encode()
+    xor_key = 0x7B
+    enc = bytes(b ^ xor_key for b in sub)
+    return "hd:" + _b64.urlsafe_b64encode(enc).rstrip(b"=").decode()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="hotd0g license server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--tunnel", metavar="URL",
+                        help="trycloudflare URL — prints its hd: link")
     args = parser.parse_args()
 
     global CONFIG
@@ -463,6 +478,10 @@ def main() -> None:
     print(f"  listen:  http://{args.host}:{args.port}", flush=True)
     print(f"  admin:   http://{args.host}:{args.port}/admin", flush=True)
     print(f"  token:   {CONFIG['admin_token']}", flush=True)
+    if args.tunnel:
+        hd = encode_link(args.tunnel)
+        print(f"  tunnel:  {args.tunnel}", flush=True)
+        print(f"  hd link: {hd}", flush=True)
     print(f"  config:  {CONFIG_PATH}", flush=True)
     print(f"  db:      {DB_PATH}", flush=True)
     try:

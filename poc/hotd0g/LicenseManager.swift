@@ -223,8 +223,35 @@ final class LicenseManager: ObservableObject {
 
     static func normalize(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let decoded = decodeLink(s) { s = decoded }
         while s.hasSuffix("/") { s.removeLast() }
         return s
+    }
+
+    // MARK: - link codec
+
+    private static let linkPrefix = "hd:"
+    private static let linkXorKey: UInt8 = 0x7B
+    private static let linkSuffix: [UInt8] = [
+        0x0f,0x09,0x02,0x18,0x17,0x14,0x0e,0x1f,0x1d,0x17,
+        0x1a,0x09,0x1e,0x55,0x18,0x14,0x16
+    ]
+
+    static func decodeLink(_ input: String) -> String? {
+        guard input.hasPrefix(linkPrefix) else { return nil }
+        let payload = String(input.dropFirst(linkPrefix.count))
+        guard let data = Data(base64Encoded: base64Pad(payload
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/"))) else { return nil }
+        let sub = String(data.map { Character(UnicodeScalar($0 ^ linkXorKey)) })
+        guard !sub.isEmpty else { return nil }
+        let host = String(linkSuffix.map { Character(UnicodeScalar($0 ^ linkXorKey)) })
+        return "https://\(sub).\(host)"
+    }
+
+    private static func base64Pad(_ s: String) -> String {
+        let r = s.count % 4
+        return r == 0 ? s : s + String(repeating: "=", count: 4 - r)
     }
 
     static var deviceID: String {
