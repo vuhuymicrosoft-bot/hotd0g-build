@@ -381,6 +381,117 @@ static NSString *ProtocolSummary(void) {
             rtype];
 }
 
+/// NSXPC only decodes a reply object whose class the interface allows for that reply
+/// slot. resolveBookmarkData: hands back an FPSandboxingURLWrapper, and a decode
+/// failure surfaces to us as 4097/INTERRUPTED with no useful error — which is
+/// indistinguishable from the daemon refusing us. Merge the class in on every
+/// interface we put on the wire.
+static void AllowWrapperClass(NSXPCInterface *iface) {
+    if (!iface) return;
+    SEL sel = @selector(resolveBookmarkData:completion:);
+    Class wrapper = NSClassFromString(@"FPSandboxingURLWrapper");
+    @try {
+        NSSet *existing = [iface classesForSelector:sel argumentIndex:0 ofReply:YES];
+        NSMutableSet *merged = existing ? [existing mutableCopy] : [NSMutableSet set];
+        if (wrapper) [merged addObject:wrapper];
+        if (merged.count) [iface setClasses:merged forSelector:sel argumentIndex:0 ofReply:YES];
+    } @catch (NSException *e) {
+        L(@"AllowWrapperClass skipped: %@", e.reason ?: @"exception");
+    }
+}
+
+/// Bookmark of our own tmp dir. The daemon can resolve this without any privilege,
+/// so a reply proves the channel accepted us and our reply classes decode.
+static NSData *SelfProbeBookmark(void) {
+    NSString *tmp = NSTemporaryDirectory() ?: NSHomeDirectory();
+    if (!tmp.length) return nil;
+    return [[NSURL fileURLWithPath:tmp] bookmarkDataWithOptions:0
+                               includingResourceValuesForKeys:nil
+                                                relativeToURL:nil error:NULL];
+}
+
+/// M7C10's connectivity test: send the real selector the daemon serves. Any reply
+/// (even one carrying an NSError) proves the listener accepted the connection; the
+/// upstream harness control is deliberately not used, because siriactionsd has been
+/// seen to gate or interrupt it on unentitled/iOS 27 builds. A wrapper/scope is not
+/// required — resolving our own path can legitimately come back without a new token.
+static BOOL ProbeConnectionReplies(id proxy, NSData *bm, NSTimeInterval timeout,
+                                   NSString **outErr, long *outCode) {
+    if (!proxy || !bm.length) { if (outErr) *outErr = @"nothing to probe"; return NO; }
+    __block BOOL replied = NO;
+    __block NSString *err = nil;
+    __block long code = 0;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    [proxy resolveBookmarkData:bm completion:^(FPSandboxingURLWrapper *w, NSData *b, NSError *e) {
+        replied = YES;
+        if (e) {
+            code = (long)e.code;
+            err = [NSString stringWithFormat:@"%@ %ld %@", e.domain, (long)e.code,
+                   e.localizedDescription ?: @""];
+        }
+        dispatch_semaphore_signal(sem);
+    }];
+    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW,
+            (int64_t)(timeout * NSEC_PER_SEC))) != 0) {
+        if (outErr) *outErr = [NSString stringWithFormat:@"no reply within %.0fs", timeout];
+        return NO;
+    }
+    if (outCode) *outCode = code;
+    if (!replied) { if (outErr) *outErr = @"no completion for resolveBookmarkData"; return NO; }
+    if (err) { if (outErr) *outErr = err; return NO; }
+    return YES;
+}
+
+/// Build one connection into the globals, then prove it with the real call.
+/// On any failure the connection is invalidated and the globals are cleared.
+static BOOL OpenAndProbeConnection(BOOL useLocal, NSData *bm,
+                                   NSString **outErr, long *outCode) {
+    if (gConn) { @try { [gConn invalidate]; } @catch (NSException *__unused ex) {} }
+    gConn = nil;
+    gProxy = nil;
+    gConnReady = NO;
+    gConnDead = NO;
+
+    Class connCls = NSClassFromString(@"NSXPCConnection");
+    if (!connCls) { if (outErr) *outErr = @"NSXPCConnection absent"; return NO; }
+    id conn = [[connCls alloc] performSelector:NSSelectorFromString(@"initWithMachServiceName:options:")
+                                    withObject:@"com.apple.siri.VoiceShortcuts.xpc"
+                                    withObject:@(0)];
+    if (!conn) { if (outErr) *outErr = @"could not create NSXPCConnection"; return NO; }
+    gConn = conn;
+
+    Protocol *real = useLocal ? nil : NSProtocolFromString(@"VCVoiceShortcutManagerXPCInterface");
+    NSXPCInterface *iface = real
+        ? [NSXPCInterface interfaceWithProtocol:real]
+        : [NSXPCInterface interfaceWithProtocol:@protocol(HDVoiceShortcuts)];
+    L(real ? @"interface built from REAL VCVoiceShortcutManagerXPCInterface"
+           : @"interface built from LOCAL HDVoiceShortcuts declaration");
+    AllowWrapperClass(iface);
+    [gConn setRemoteObjectInterface:iface];
+    [gConn setInterruptionHandler:^{ gConnDead = YES; ConnEvent(@"connection INTERRUPTED"); L(@"!! INTERRUPTED"); }];
+    [gConn setInvalidationHandler:^{ gConnDead = YES; ConnEvent(@"connection INVALIDATED"); L(@"!! INVALIDATED"); }];
+    [gConn resume];
+    ConnEvent(@"connection resumed");
+    L(@"xpc_connect com.apple.siri.VoiceShortcuts.xpc -> resumed");
+
+    gProxy = [gConn remoteObjectProxyWithErrorHandler:^(NSError *e) {
+        ConnEvent([NSString stringWithFormat:@"proxy error %@ %ld %@", e.domain, (long)e.code,
+                   e.localizedDescription ?: @""]);
+        L(@"proxy error: %@ %ld %@", e.domain, (long)e.code, e.localizedDescription);
+    }];
+
+    BOOL ok = ProbeConnectionReplies(gProxy, bm, 5, outErr, outCode);
+    if (!ok) {
+        ConnEvent([NSString stringWithFormat:@"connection probe failed: %@",
+                   (outErr && *outErr) ? *outErr : @"?"]);
+        @try { [gConn invalidate]; } @catch (NSException *__unused ex) {}
+        gConn = nil;
+        gProxy = nil;
+        gConnDead = NO;
+    }
+    return ok;
+}
+
 NSDictionary *hd_connect(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     NSLock *lock = ConnectLock();
@@ -401,88 +512,65 @@ NSDictionary *hd_connect(void) {
         if (gConnReady) {
             L(@"hd_connect: reusing the live connection");
             return @{ @"ok": @YES, @"protocolReal": @(NSProtocolFromString(@"VCVoiceShortcutManagerXPCInterface") != nil),
-                      @"control": @"reused", @"shortcutCount": @(-1) };
+                      @"control": @"reused (probe passed)", @"shortcutCount": @(-1) };
         }
-        // The harness control never answered, but the channel may still carry the
-        // one call that matters. Keep it and let the caller try resolveBookmarkData
-        // directly instead of rebuilding and paying the timeout again.
+        // Unproven but not known dead: let the caller try resolveBookmarkData on it
+        // rather than paying for another connection.
         return @{ @"ok": @NO, @"protocolReal": @(NSProtocolFromString(@"VCVoiceShortcutManagerXPCInterface") != nil),
                   @"control": @"unanswered (connection kept for direct calls)",
-                  @"error": @"harness control did not reply" };
+                  @"error": @"connection had not replied yet" };
     }
     LoadFrameworks();
 
-    Class connCls = NSClassFromString(@"NSXPCConnection");
-    if (!connCls) { [lock unlock]; return @{ @"ok": @NO, @"error": @"NSXPCConnection absent" }; }
-    gConn = [[connCls alloc] performSelector:NSSelectorFromString(@"initWithMachServiceName:options:")
-                                  withObject:@"com.apple.siri.VoiceShortcuts.xpc"
-                                  withObject:nil];
-    if (!gConn) { [lock unlock]; return @{ @"ok": @NO, @"error": @"could not create NSXPCConnection" }; }
-
-    // Build the interface from the daemon's REAL protocol so the wire signature
-    // cannot be mine to get wrong; fall back to the local declaration only if the
-    // framework did not load.
-    Protocol *real = NSProtocolFromString(@"VCVoiceShortcutManagerXPCInterface");
-    NSXPCInterface *iface = real
-        ? [NSXPCInterface interfaceWithProtocol:real]
-        : [NSXPCInterface interfaceWithProtocol:@protocol(HDVoiceShortcuts)];
-    L(real ? @"interface built from REAL VCVoiceShortcutManagerXPCInterface"
-           : @"WARNING: real protocol absent, using local declaration");
-    [gConn setRemoteObjectInterface:iface];
-    [gConn setInterruptionHandler:^{ gConnDead = YES; ConnEvent(@"connection INTERRUPTED"); L(@"!! INTERRUPTED"); }];
-    [gConn setInvalidationHandler:^{ gConnDead = YES; ConnEvent(@"connection INVALIDATED"); L(@"!! INVALIDATED"); }];
-    [gConn resume];
-    ConnEvent(@"connection resumed");
-    L(@"xpc_connect com.apple.siri.VoiceShortcuts.xpc -> resumed");
-
-    gProxy = [gConn remoteObjectProxyWithErrorHandler:^(NSError *e) {
-        ConnEvent([NSString stringWithFormat:@"proxy error %@ %ld %@", e.domain, (long)e.code,
-                   e.localizedDescription ?: @""]);
-        L(@"proxy error: %@ %ld %@", e.domain, (long)e.code, e.localizedDescription);
-    }];
-
-    // Never send a selector the daemon's exported interface does not declare: its
-    // NSXPC listener kills the connection for that, which reads as 4097/INTERRUPTED
-    // and made every later resolve time out on a dead channel. Only probe the control
-    // when the protocol we loaded actually declares it.
-    BOOL haveControl = real ? ProtocolHasSelector(real, @selector(getVoiceShortcutsWithCompletion:)) : YES;
-    if (!haveControl) {
-        ConnEvent(@"control selector absent from real protocol; skipping it");
-        L(@"CONTROL absent from VCVoiceShortcutManagerXPCInterface — going straight to resolve");
-        gConnReady = NO;
+    NSData *bm = SelfProbeBookmark();
+    if (!bm.length) {
         [lock unlock];
-        return @{ @"ok": @NO, @"protocolReal": @(real != nil),
-                  @"control": @"selector absent; connection kept for resolve",
-                  @"error": @"harness control not declared by the daemon protocol" };
+        return @{ @"ok": @NO, @"protocolReal": @(NSProtocolFromString(@"VCVoiceShortcutManagerXPCInterface") != nil),
+                  @"control": @"none", @"error": @"self probe bookmark failed" };
     }
 
-    // Harness control first. If this does not reply, nothing below it means anything.
-    __block NSNumber *count = nil;
-    __block NSString *cerr = nil;
-    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-    [gProxy getVoiceShortcutsWithCompletion:^(NSArray *shortcuts, NSError *error) {
-        if (shortcuts) count = @(shortcuts.count);
-        if (error) cerr = [NSString stringWithFormat:@"%@ %ld", error.domain, (long)error.code];
-        dispatch_semaphore_signal(sem);
-    }];
-    BOOL timedOut = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) != 0;
-    if (timedOut) {
-        ConnEvent(@"control getVoiceShortcuts: NO REPLY within 15s; keeping connection");
-        L(@"CONTROL getVoiceShortcuts -> NO REPLY within 15s (connection kept)");
-        gConnReady = NO;
-        [lock unlock];
-        return @{ @"ok": @NO, @"protocolReal": @(real != nil),
-                  @"control": @"no reply within 15s",
-                  @"error": @"harness control did not reply" };
+    BOOL hasReal = NSProtocolFromString(@"VCVoiceShortcutManagerXPCInterface") != nil;
+    BOOL useLocal = !hasReal;                  // no real protocol: local is the only option
+    NSString *err = nil, *ladder = nil;
+    long code = 0;
+
+    BOOL ok = OpenAndProbeConnection(useLocal, bm, &err, &code);
+    if (!ok) {
+        ladder = [NSString stringWithFormat:@"%@ (code=%ld)", err ?: @"failed", code];
+        // M7C10 ladder: one retry after a short pause (cold daemon spin-up), then
+        // the local protocol declaration if the daemon rejected the real one.
+        if (code == 4097) {
+            usleep(150 * 1000);
+            err = nil; code = 0;
+            ok = OpenAndProbeConnection(useLocal, bm, &err, &code);
+            if (!ok) {
+                ladder = [ladder stringByAppendingFormat:@" | retry %@ (code=%ld)",
+                          err ?: @"failed", code];
+                if (code == 4097 && !useLocal) {
+                    err = nil; code = 0;
+                    useLocal = YES;
+                    ok = OpenAndProbeConnection(YES, bm, &err, &code);
+                    if (!ok)
+                        ladder = [ladder stringByAppendingFormat:@" | local %@ (code=%ld)",
+                                  err ?: @"failed", code];
+                }
+            }
+        }
     }
-    L(@"CONTROL getVoiceShortcuts -> count=%@ error=%@", count ?: @"nil", cerr ?: @"none");
-    ConnEvent([NSString stringWithFormat:@"control replied count=%@ error=%@",
-               count ?: @"nil", cerr ?: @"none"]);
+    if (!ok) {
+        ConnEvent([NSString stringWithFormat:@"connect failed: %@", ladder ?: @"?"]);
+        L(@"CONNECT failed: %@", ladder ?: err);
+        [lock unlock];
+        return @{ @"ok": @NO, @"protocolReal": @(hasReal),
+                  @"control": @"none",
+                  @"error": ladder ?: err ?: @"connect failed" };
+    }
     gConnReady = YES;
     [lock unlock];
-    return @{ @"ok": @YES, @"protocolReal": @(real != nil),
-              @"control": count ? [NSString stringWithFormat:@"%@ shortcuts", count] : (cerr ?: @"replied"),
-              @"shortcutCount": count ?: @(-1) };
+    return @{ @"ok": @YES, @"protocolReal": @(hasReal),
+              @"control": useLocal ? @"resolve probe passed (local protocol)"
+                                   : @"resolve probe passed (real protocol)",
+              @"shortcutCount": @(-1) };
 }
 
 NSDictionary *hd_grant(NSString *path) {
@@ -1552,8 +1640,11 @@ static NSString *XPCProbe(NSString *service, BOOL sendPing) {
 /// harness control call in front of it. This isolates the two ways the daemon can
 /// kill a connection: rejecting the NSXPC handshake, or invalidating it because a
 /// selector (the control) is not in its exported interface. options 0x1000 is
-/// NSXPCConnectionPrivileged.
-static NSString *ProbeResolveWithOptions(unsigned long options) {
+/// NSXPCConnectionPrivileged. useLocal picks our own protocol declaration instead
+/// of the framework's — M7C10 falls back to that when the daemon rejects the real
+/// interface's reply class set.
+static NSString *ProbeResolveAttempt(BOOL useLocal, unsigned long options,
+                                     NSString **evtOut, long *codeOut) {
     NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,
                                                           NSUserDomainMask, YES) firstObject];
     NSData *bm = docs ? [[NSURL fileURLWithPath:docs] bookmarkDataWithOptions:0
@@ -1567,25 +1658,56 @@ static NSString *ProbeResolveWithOptions(unsigned long options) {
                                     withObject:@(options)];
     if (!conn) return @"create failed";
     Protocol *real = NSProtocolFromString(@"VCVoiceShortcutManagerXPCInterface");
-    if (real) [conn setRemoteObjectInterface:[NSXPCInterface interfaceWithProtocol:real]];
+    NSXPCInterface *iface = (!useLocal && real)
+        ? [NSXPCInterface interfaceWithProtocol:real]
+        : [NSXPCInterface interfaceWithProtocol:@protocol(HDVoiceShortcuts)];
+    AllowWrapperClass(iface);
+    [conn setRemoteObjectInterface:iface];
     __block NSString *evt = nil;
+    __block long code = 0;
     [conn setInterruptionHandler:^{ evt = @"interrupted"; }];
     [conn setInvalidationHandler:^{ evt = @"invalidated"; }];
     [conn resume];
     id proxy = [conn remoteObjectProxyWithErrorHandler:^(NSError *e) {
+        code = (long)e.code;
         evt = [NSString stringWithFormat:@"proxy %@ %ld", e.domain, (long)e.code];
     }];
     NSString *u = nil, *err = nil;
     NSData *sc = nil;
     BOOL ok = ResolveOnceTimeoutOnProxy(proxy, bm, &u, &sc, &err, 8);
     [conn invalidate];
+    if (evtOut) *evtOut = evt;
+    if (codeOut) *codeOut = code;
     if (ok)
         return [NSString stringWithFormat:@"token %luB url=%@", (unsigned long)sc.length, u ?: @"-"];
     return [NSString stringWithFormat:@"failed: %@ (evt=%@)", err ?: @"?", evt ?: @"-"];
+
 }
 
-static NSString *ProbeDirectResolve(void) { return ProbeResolveWithOptions(0); }
-static NSString *ProbePrivilegedConnect(void) { return ProbeResolveWithOptions(0x1000); }
+/// Retry ladder from M7C10: real protocol, then a fresh connection after 150 ms if
+/// the first died with 4097, then the local protocol declaration.
+static NSString *ProbeWithRetry(unsigned long options) {
+    NSString *evt = nil;
+    long code = 0;
+    NSString *r = ProbeResolveAttempt(NO, options, &evt, &code);
+    if ([r hasPrefix:@"token"]) return [r stringByAppendingString:@" [real]"];
+    if (code != 4097) return r;
+
+    usleep(150 * 1000);
+    evt = nil;
+    code = 0;
+    NSString *r2 = ProbeResolveAttempt(NO, options, &evt, &code);
+    if ([r2 hasPrefix:@"token"]) return [r2 stringByAppendingString:@" [real, retry]"];
+
+    evt = nil;
+    code = 0;
+    NSString *r3 = ProbeResolveAttempt(YES, options, &evt, &code);
+    if ([r3 hasPrefix:@"token"]) return [r3 stringByAppendingString:@" [local protocol]"];
+    return [NSString stringWithFormat:@"%@ | retry %@ | local %@", r, r2, r3];
+}
+
+static NSString *ProbeDirectResolve(void) { return ProbeWithRetry(0); }
+static NSString *ProbePrivilegedConnect(void) { return ProbeWithRetry(0x1000); }
 
 #pragma mark - process + signature introspection
 
