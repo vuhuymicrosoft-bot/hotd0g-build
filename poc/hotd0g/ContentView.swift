@@ -68,7 +68,12 @@ struct _XV: View {
                         serverCheck = result
                     }
                 }
-                .buttonStyle(.bordered)
+                .font(.system(size: 16, weight: .semibold))
+                .padding(.horizontal, 22)
+                .padding(.vertical, 10)
+                .background(store.serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Color.gray : Color.blue)
+                .foregroundColor(.white)
+                .cornerRadius(10)
                 .disabled(gateLoading || store.serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                 if !serverCheck.isEmpty {
@@ -83,9 +88,11 @@ struct _XV: View {
                     Text(gateLoading ? "Activating\u{2026}" : "Activate")
                         .fontWeight(.semibold)
                         .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+                .background(gateLoading ? Color.gray : Color.blue)
+                .foregroundColor(.white)
+                .cornerRadius(12)
                 .disabled(gateLoading)
 
                 if !gateMessage.isEmpty {
