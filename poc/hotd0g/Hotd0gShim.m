@@ -1,7 +1,3 @@
-//
-//  Hotd0gShim.m
-//  hotd0g
-//
 //  ████████████████████████████████████████████████████████████████████
 //  ██  LICENSED & PROTECTED — REVERSE ENGINEERING IS A CRIME        ██
 //  ████████████████████████████████████████████████████████████████████
@@ -15,23 +11,6 @@
 //  © 2026 jesse & wqteams (jesse, wq, dt, Claude)
 //  All rights reserved.
 
-/*
-     hotd0g - A sandbox escape for iOS 15.0 - 27.3 (RC).
-     Copyright (C) 2026 Simon Münch (lostfnm)
-
-     This program is free software: you can redistribute it and/or modify
-     it under the terms of the GNU General Public License as published by
-     the Free Software Foundation, either version 3 of the License, or
-     (at your option) any later version.
-
-     This program is distributed in the hope that it will be useful,
-     but WITHOUT ANY WARRANTY; without even the implied warranty of
-     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-     GNU General Public License for more details.
-
-     You should have received a copy of the GNU General Public License
-     along with this program.  If not, see <https://www.gnu.org/licenses/>.
-*/
 
 #import "Hotd0gShim.h"
 #import "Obfuscate.h"
@@ -121,9 +100,9 @@ static void L(NSString *fmt, ...) {
     va_list ap; va_start(ap, fmt);
     NSString *line = [[NSString alloc] initWithFormat:fmt arguments:ap];
     va_end(ap);
-    fprintf(stdout, "[hotd0g] %s\n", line.UTF8String ?: "(null)");
+    fprintf(stdout, "%s\n", line.UTF8String ?: "");
     fflush(stdout);
-    NSLog(@"[hotd0g] %@", line);
+    NSLog(@"%@", line);
     if (gLog) gLog(line);
 }
 

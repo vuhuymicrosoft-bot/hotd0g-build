@@ -24,8 +24,8 @@ import CryptoKit
 import Foundation
 import UIKit
 
-final class LicenseManager: ObservableObject {
-    static let shared = LicenseManager()
+final class _XM: ObservableObject {
+    static let shared = _XM()
 
     private static let _x: UInt8 = 0x45
     private static func _s(_ e: [UInt8]) -> String { String(e.map { Character(UnicodeScalar($0 ^ _x)) }) }

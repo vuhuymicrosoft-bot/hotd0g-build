@@ -1,7 +1,7 @@
 import SwiftUI
 
-struct ActivationView: View {
-    @ObservedObject private var license = LicenseManager.shared
+struct _XAV: View {
+    @ObservedObject private var license = _XM.shared
     @State private var input = ""
     @State private var busy = false
     @State private var message = ""
@@ -30,15 +30,15 @@ struct ActivationView: View {
 
     @ViewBuilder private var statusSection: some View {
         Section("Status") {
-            LabeledRow("License", value: license.modeLabel)
+            _XL("License", value: license.modeLabel)
             if license.activated {
-                LabeledRow("Key", value: license.key)
+                _XL("Key", value: license.key)
                 if let date = license.activatedAt {
-                    LabeledRow("Activated", value: Self.dateFormatter.string(from: date))
+                    _XL("Activated", value: Self.dateFormatter.string(from: date))
                 }
             }
             if license.verifying {
-                LabeledRow("Server", value: "...")
+                _XL("Server", value: "...")
             }
         }
     }

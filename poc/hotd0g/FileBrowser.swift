@@ -2,7 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// One row of `hd_list`, flattened so the UI never touches NSDictionary again.
-struct BrowserEntry: Identifiable, Hashable {
+struct _XE: Identifiable, Hashable {
     let name: String
     let path: String
     let isDir: Bool
@@ -21,7 +21,7 @@ struct BrowserEntry: Identifiable, Hashable {
 }
 
 /// Snapshot of a small read for the preview sheet.
-struct FilePreview: Identifiable {
+struct _XP: Identifiable {
     let id = UUID()
     let path: String
     let totalSize: UInt64
@@ -30,7 +30,7 @@ struct FilePreview: Identifiable {
 }
 
 /// What the resolveBookmarkData call handed back for this directory.
-struct GrantInfo {
+struct _XG {
     let ok: Bool
     let route: String
     let detail: String
@@ -52,7 +52,7 @@ private func isApplicationDir(_ path: String) -> Bool {
 
 /// Rename / duplicate / new-folder all end in "name a new directory entry", so they
 /// share one prompt sheet. `directory` is the parent that receives the entry.
-private struct NamePrompt: Identifiable {
+private struct _XNP: Identifiable {
     enum Mode { case rename, duplicate, newFolder, newFile }
     let id = UUID()
     let mode: Mode
@@ -80,18 +80,18 @@ private struct NamePrompt: Identifiable {
 /// Directory browser over the extension the shim already has.
 /// Each directory is granted on its own: resolveBookmarkData issues a per-path
 /// extension, so listing a child without granting it first comes back EPERM.
-struct FileBrowserView: View {
+struct _XB: View {
     let startPath: String
 
-    @State private var entries: [BrowserEntry] = []
+    @State private var entries: [_XE] = []
     @State private var loading = true
-    @State private var grant: GrantInfo?
+    @State private var grant: _XG?
     @State private var errorText: String?
-    @State private var preview: FilePreview?
+    @State private var preview: _XP?
     @State private var reloadToken = 0
     @State private var totalEntries = 0
-    @State private var namePrompt: NamePrompt?
-    @State private var deleteTarget: BrowserEntry?
+    @State private var namePrompt: _XNP?
+    @State private var deleteTarget: _XE?
     @State private var actionError: String?
     @State private var busy = false
     @State private var importing = false
@@ -120,7 +120,7 @@ struct FileBrowserView: View {
                     Group {
                         if entry.isDir {
                             NavigationLink {
-                                FileBrowserView(startPath: entry.path)
+                                _XB(startPath: entry.path)
                             } label: {
                                 row(entry)
                             }
@@ -164,12 +164,12 @@ struct FileBrowserView: View {
                         Label("Import from Files", systemImage: "square.and.arrow.down")
                     }
                     Button {
-                        namePrompt = NamePrompt(mode: .newFolder, directory: startPath, original: "")
+                        namePrompt = _XNP(mode: .newFolder, directory: startPath, original: "")
                     } label: {
                         Label("New Folder", systemImage: "folder.badge.plus")
                     }
                     Button {
-                        namePrompt = NamePrompt(mode: .newFile, directory: startPath, original: "")
+                        namePrompt = _XNP(mode: .newFile, directory: startPath, original: "")
                     } label: {
                         Label("New File", systemImage: "doc.badge.plus")
                     }
@@ -195,10 +195,10 @@ struct FileBrowserView: View {
             await load()
         }
         .sheet(item: $preview) { item in
-            FilePreviewSheet(item: item) { reloadToken += 1 }
+            _XPSheet(item: item) { reloadToken += 1 }
         }
         .sheet(item: $namePrompt) { p in
-            NamePromptSheet(prompt: p) { newName in commit(p, newName) }
+            _XNPSheet(prompt: p) { newName in commit(p, newName) }
         }
         .confirmationDialog("Delete \(deleteTarget?.name ?? "")?",
                             isPresented: Binding(get: { deleteTarget != nil },
@@ -225,7 +225,7 @@ struct FileBrowserView: View {
     }
 
     @ViewBuilder
-    private func menu(for entry: BrowserEntry) -> some View {
+    private func menu(for entry: _XE) -> some View {
         Button {
             prompt(.rename, for: entry)
         } label: {
@@ -244,7 +244,7 @@ struct FileBrowserView: View {
     }
 
     @ViewBuilder
-    private func row(_ entry: BrowserEntry) -> some View {
+    private func row(_ entry: _XE) -> some View {
         HStack(spacing: 10) {
             Image(systemName: entry.isDir ? "folder" : "doc")
                 .foregroundStyle(entry.isDir ? Color.accentColor : Color.secondary)
@@ -292,7 +292,7 @@ struct FileBrowserView: View {
 
         // Grant + list run as one block on the shim queue: no other view can
         // touch the proxy or the extension handle between the two calls.
-        let outcome = await ShimRunner.run { () -> (String?, GrantInfo, [BrowserEntry], Int) in
+        let outcome = await _XR.run { () -> (String?, _XG, [_XE], Int) in
             let g = browseGrant(path)
             guard g.ok else {
                 return ("Grant failed", g, [], 0)
@@ -305,10 +305,10 @@ struct FileBrowserView: View {
             // names in the same block so the rows are labelled on first paint.
             let apps: [String: Any] = isApplicationDir(path)
                 ? (hd_app_map(path) as? [String: Any] ?? [:]) : [:]
-            let all: [BrowserEntry] = rows.map { e in
+            let all: [_XE] = rows.map { e in
                 let name = e["name"] as? String ?? "?"
                 let app = apps[name] as? [String: Any]
-                return BrowserEntry(
+                return _XE(
                     name: name,
                     path: e["path"] as? String ?? "",
                     isDir: (e["isDir"] as? Bool ?? false) || (e["linkIsDir"] as? Bool ?? false),
@@ -336,28 +336,28 @@ struct FileBrowserView: View {
     }
 
     @MainActor
-    private func open(_ entry: BrowserEntry) {
-        preview = FilePreview(path: entry.path, totalSize: entry.size, data: nil, error: nil)
+    private func open(_ entry: _XE) {
+        preview = _XP(path: entry.path, totalSize: entry.size, data: nil, error: nil)
         let path = entry.path
         Task { @MainActor in
             // 256 KB: enough for the editor to hold a whole plist or config file.
-            let r = await ShimRunner.run { hd_read(path, 0, 262144) as? [String: Any] ?? [:] }
+            let r = await _XR.run { hd_read(path, 0, 262144) as? [String: Any] ?? [:] }
             let ok = r["ok"] as? Bool ?? false
             let total = (r["size"] as? NSNumber)?.uint64Value ?? 0
             let data = r["data"] as? Data
             let err = ok ? nil : "read failed: errno \((r["errnoValue"] as? NSNumber)?.intValue ?? -1)"
-            self.preview = FilePreview(path: path, totalSize: total, data: data, error: err)
+            self.preview = _XP(path: path, totalSize: total, data: data, error: err)
         }
     }
 
-    private func prompt(_ mode: NamePrompt.Mode, for entry: BrowserEntry) {
-        namePrompt = NamePrompt(mode: mode,
+    private func prompt(_ mode: _XNP.Mode, for entry: _XE) {
+        namePrompt = _XNP(mode: mode,
                                 directory: (entry.path as NSString).deletingLastPathComponent,
                                 original: entry.name)
     }
 
     @MainActor
-    private func commit(_ p: NamePrompt, _ newName: String) {
+    private func commit(_ p: _XNP, _ newName: String) {
         let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !name.contains("/"), name != ".", name != ".." else {
             actionError = "Invalid name: \(name)"
@@ -367,12 +367,12 @@ struct FileBrowserView: View {
         let dest = (p.directory as NSString).appendingPathComponent(name)
         busy = true
         Task { @MainActor in
-            let result = await ShimRunner.run { () -> [String: Any] in
+            let result = await _XR.run { () -> [String: Any] in
                 switch p.mode {
                 case .rename:
                     let src = (p.directory as NSString).appendingPathComponent(p.original)
                     let r = hd_rename(src, dest) as? [String: Any] ?? [:]
-                    if r["ok"] as? Bool == true { ShimCache.forget(src, dest) }
+                    if r["ok"] as? Bool == true { _XC.forget(src, dest) }
                     return r
                 case .duplicate:
                     let src = (p.directory as NSString).appendingPathComponent(p.original)
@@ -398,14 +398,14 @@ struct FileBrowserView: View {
     }
 
     @MainActor
-    private func performDelete(_ entry: BrowserEntry) {
+    private func performDelete(_ entry: _XE) {
         guard !busy else { return }
         busy = true
         let path = entry.path
         Task { @MainActor in
-            let result = await ShimRunner.run { () -> [String: Any] in
+            let result = await _XR.run { () -> [String: Any] in
                 let r = hd_remove(path) as? [String: Any] ?? [:]
-                if r["ok"] as? Bool == true { ShimCache.forget(path) }
+                if r["ok"] as? Bool == true { _XC.forget(path) }
                 return r
             }
             busy = false
@@ -434,7 +434,7 @@ struct FileBrowserView: View {
             Task { @MainActor in
                 var failure: String?
                 for url in urls {
-                    let outcome = await ShimRunner.run { () -> [String: Any] in
+                    let outcome = await _XR.run { () -> [String: Any] in
                         let scoped = url.startAccessingSecurityScopedResource()
                         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                         guard let data = try? Data(contentsOf: url) else {
@@ -462,14 +462,14 @@ struct FileBrowserView: View {
 
 /// pick the route that can reach this path: Photos traversal for Media/Containers,
 /// LocalStorage inode for everything else (Library).
-private func browseGrant(_ path: String) -> GrantInfo {
+private func browseGrant(_ path: String) -> _XG {
     // A consumed extension is process-wide and never released, so a second grant
     // for the same path is pure loss: an XPC round trip, and for a deep Library path
     // a walk down the inode tree. Only the writable flag is re-stat'd.
-    if let cached = ShimCache.grants[path] {
+    if let cached = _XC.grants[path] {
         let st = hd_status(path) as? [String: Any] ?? [:]
         let writable = st["writable"] as? Bool ?? cached.writable
-        return GrantInfo(ok: cached.ok, route: cached.route, detail: cached.detail,
+        return _XG(ok: cached.ok, route: cached.route, detail: cached.detail,
                          tokenClass: cached.tokenClass, tokenBytes: cached.tokenBytes,
                          writable: writable)
     }
@@ -499,14 +499,14 @@ private func browseGrant(_ path: String) -> GrantInfo {
     // what the process can actually do with the path right now.
     let st = hd_status(path) as? [String: Any] ?? [:]
     let writable = st["writable"] as? Bool ?? (raw["writable"] as? Bool ?? false)
-    let info = GrantInfo(ok: ok, route: route, detail: detail,
+    let info = _XG(ok: ok, route: route, detail: detail,
                          tokenClass: tokenClass, tokenBytes: tokenBytes, writable: writable)
-    if ok { ShimCache.grants[path] = info }
+    if ok { _XC.grants[path] = info }
     return info
 }
 
-struct FilePreviewSheet: View {
-    let item: FilePreview
+struct _XPSheet: View {
+    let item: _XP
     var onSaved: () -> Void = {}
 
     @Environment(\.dismiss) private var dismiss
@@ -514,7 +514,7 @@ struct FilePreviewSheet: View {
     @State private var data: Data?
     @State private var editing = false
 
-    init(item: FilePreview, onSaved: @escaping () -> Void = {}) {
+    init(item: _XP, onSaved: @escaping () -> Void = {}) {
         self.item = item
         self.onSaved = onSaved
         _data = State(initialValue: item.data)
@@ -528,7 +528,7 @@ struct FilePreviewSheet: View {
     }
 
     var body: some View {
-        HDNavigationStack {
+        _XN {
             Group {
                 if let error = item.error {
                     Text(error).foregroundStyle(.red).padding()
@@ -579,7 +579,7 @@ struct FilePreviewSheet: View {
             }
         }
         .sheet(isPresented: $editing) {
-            TextEditorSheet(title: (item.path as NSString).lastPathComponent,
+            _XTE(title: (item.path as NSString).lastPathComponent,
                             path: item.path,
                             initial: editableText ?? "") {
                 reloadPreview()
@@ -591,7 +591,7 @@ struct FilePreviewSheet: View {
     private func reloadPreview() {
         let path = item.path
         Task { @MainActor in
-            let r = await ShimRunner.run { hd_read(path, 0, 262144) as? [String: Any] ?? [:] }
+            let r = await _XR.run { hd_read(path, 0, 262144) as? [String: Any] ?? [:] }
             if let d = r["data"] as? Data { data = d }
         }
     }
@@ -616,21 +616,21 @@ struct FilePreviewSheet: View {
 }
 
 /// Name prompt shared by rename, duplicate and new folder.
-private struct NamePromptSheet: View {
-    let prompt: NamePrompt
+private struct _XNPSheet: View {
+    let prompt: _XNP
     let commit: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var text: String
 
-    init(prompt: NamePrompt, commit: @escaping (String) -> Void) {
+    init(prompt: _XNP, commit: @escaping (String) -> Void) {
         self.prompt = prompt
         self.commit = commit
         _text = State(initialValue: prompt.initialText)
     }
 
     var body: some View {
-        HDNavigationStack {
+        _XN {
             Form {
                 TextField("Name", text: $text)
                     .autocorrectionDisabled()
@@ -660,7 +660,7 @@ private struct NamePromptSheet: View {
 
 /// Full-file text editor. Saving goes through hd_write, which grants the parent
 /// directory first, so a read-only token surfaces as EACCES/EPERM here.
-private struct TextEditorSheet: View {
+private struct _XTE: View {
     let title: String
     let path: String
     let initial: String
@@ -680,7 +680,7 @@ private struct TextEditorSheet: View {
     }
 
     var body: some View {
-        HDNavigationStack {
+        _XN {
             TextEditor(text: $text)
                 .font(.system(.body, design: .monospaced))
                 .autocorrectionDisabled()
@@ -722,7 +722,7 @@ private struct TextEditorSheet: View {
         let payload = Data(text.utf8)
         let target = path
         Task { @MainActor in
-            let r = await ShimRunner.run { hd_write(target, payload) as? [String: Any] ?? [:] }
+            let r = await _XR.run { hd_write(target, payload) as? [String: Any] ?? [:] }
             saving = false
             if r["ok"] as? Bool == true {
                 onSaved()
