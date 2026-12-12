@@ -9,6 +9,7 @@ struct _XV: View {
 
     @State private var gateKey = ""
     @State private var gateLoading = false
+    @State private var gateMessage = ""
     @State private var alertTitle = ""
     @State private var alertMsg = ""
     @State private var showAlert = false
@@ -70,6 +71,13 @@ struct _XV: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .disabled(gateLoading)
+
+                if !gateMessage.isEmpty {
+                    Text(gateMessage)
+                        .font(.footnote)
+                        .foregroundColor(.red)
+                        .multilineTextAlignment(.center)
+                }
             }
             .padding(.horizontal, 32)
 
@@ -81,9 +89,11 @@ struct _XV: View {
     private func tapActivate() {
         guard !gateLoading else { return }
         gateLoading = true
+        gateMessage = ""
         store.activate(key: gateKey) { error in
             gateLoading = false
             if let error = error {
+                gateMessage = error
                 alertTitle = "Activation Failed"
                 alertMsg = error
                 showAlert = true
