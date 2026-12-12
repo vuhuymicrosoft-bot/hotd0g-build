@@ -378,14 +378,6 @@ final class _XM: ObservableObject {
 }
 
 private final class _PD: NSObject, URLSessionDelegate {
-    private static let _cfPins: Set<Data> = {
-        let b64 = [
-            "jQJTbIh0grw0/1TkHSumWb+Fs0Ggogr621gT3PvPKG0=",
-            "C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=",
-        ]
-        return Set(b64.compactMap { Data(base64Encoded: $0) })
-    }()
-
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
@@ -397,24 +389,6 @@ private final class _PD: NSObject, URLSessionDelegate {
         guard SecTrustEvaluateWithError(trust, &error) else {
             completionHandler(.cancelAuthenticationChallenge, nil)
             return
-        }
-        let host = challenge.protectionSpace.host
-        let isCF = host.hasSuffix(".trycloudflare.com")
-        if isCF {
-            if let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate] {
-                var pinned = false
-                for cert in chain {
-                    if let pk = SecCertificateCopyKey(cert),
-                       let pkData = SecKeyCopyExternalRepresentation(pk, nil) as Data? {
-                        let hash = SHA256.hash(data: pkData)
-                        if Self._cfPins.contains(Data(hash)) { pinned = true; break }
-                    }
-                }
-                if !pinned {
-                    completionHandler(.cancelAuthenticationChallenge, nil)
-                    return
-                }
-            }
         }
         completionHandler(.useCredential, URLCredential(trust: trust))
     }
