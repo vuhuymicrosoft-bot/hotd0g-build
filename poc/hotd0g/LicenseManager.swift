@@ -292,12 +292,7 @@ final class _XM: ObservableObject {
         init?(intValue: Int) { self.stringValue = "\(intValue)" }
     }
 
-    private static let _sess: URLSession = {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.urlCache = nil
-        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        return URLSession(configuration: cfg, delegate: _PD(), delegateQueue: nil)
-    }()
+    private static let _sess = URLSession.shared
 
     private static func _post(_ url: URL, body: [String: String]) async throws -> (_R, Int) {
         var rq = URLRequest(url: url)
@@ -377,19 +372,3 @@ final class _XM: ObservableObject {
 
 }
 
-private final class _PD: NSObject, URLSessionDelegate {
-    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              let trust = challenge.protectionSpace.serverTrust else {
-            completionHandler(.cancelAuthenticationChallenge, nil)
-            return
-        }
-        var error: CFError?
-        guard SecTrustEvaluateWithError(trust, &error) else {
-            completionHandler(.cancelAuthenticationChallenge, nil)
-            return
-        }
-        completionHandler(.useCredential, URLCredential(trust: trust))
-    }
-}
