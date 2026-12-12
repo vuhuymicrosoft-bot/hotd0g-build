@@ -11,8 +11,13 @@ struct BrowserEntry: Identifiable, Hashable {
     let size: UInt64
     let readable: Bool
     let writable: Bool
+    /// Filled in only under Containers/*/Application, where `name` is a UUID.
+    var appName: String = ""
+    var bundleId: String = ""
 
     var id: String { path }
+    /// What the row shows: the app's name when we could resolve one.
+    var displayName: String { appName.isEmpty ? name : appName }
 }
 
 /// Snapshot of a small read for the preview sheet.
@@ -36,6 +41,12 @@ struct GrantInfo {
 
 private let mediaRoot = "/private/var/mobile/Media"
 private let containersRoot = "/private/var/mobile/Containers"
+
+/// Both app-container roots list UUIDs as their directory names.
+private func isApplicationDir(_ path: String) -> Bool {
+    path.hasSuffix("/Containers/Data/Application")
+        || path.hasSuffix("/Containers/Bundle/Application")
+}
 
 /// Rename / duplicate / new-folder all end in "name a new directory entry", so they
 /// share one prompt sheet. `directory` is the parent that receives the entry.
@@ -257,10 +268,15 @@ struct FileBrowserView: View {
             Image(systemName: entry.isDir ? "folder" : "doc")
                 .foregroundStyle(entry.isDir ? Color.accentColor : Color.secondary)
             VStack(alignment: .leading, spacing: 2) {
-                Text(entry.name)
+                Text(entry.displayName)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 HStack(spacing: 6) {
+                    if !entry.bundleId.isEmpty {
+                        Text(entry.bundleId)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                     if !entry.isDir {
                         Text(ByteCountFormatter.string(fromByteCount: Int64(entry.size), countStyle: .file))
                     }
@@ -304,16 +320,24 @@ struct FileBrowserView: View {
             let ok = raw["ok"] as? Bool ?? false
             let errno = raw["errnoValue"] as? Int ?? 0
             let rows = raw["entries"] as? [[String: Any]] ?? []
+            // The Application container dirs list bare UUIDs; resolve them to app
+            // names in the same block so the rows are labelled on first paint.
+            let apps: [String: Any] = isApplicationDir(path)
+                ? (hd_app_map(path) as? [String: Any] ?? [:]) : [:]
             let all: [BrowserEntry] = rows.map { e in
-                BrowserEntry(
-                    name: e["name"] as? String ?? "?",
+                let name = e["name"] as? String ?? "?"
+                let app = apps[name] as? [String: Any]
+                return BrowserEntry(
+                    name: name,
                     path: e["path"] as? String ?? "",
                     isDir: (e["isDir"] as? Bool ?? false) || (e["linkIsDir"] as? Bool ?? false),
                     isLink: e["isLink"] as? Bool ?? false,
                     linkTarget: e["linkTarget"] as? String ?? "",
                     size: (e["size"] as? NSNumber)?.uint64Value ?? 0,
                     readable: e["readable"] as? Bool ?? false,
-                    writable: e["writable"] as? Bool ?? false
+                    writable: e["writable"] as? Bool ?? false,
+                    appName: app?["name"] as? String ?? "",
+                    bundleId: app?["bundleId"] as? String ?? ""
                 )
             }
             // Very large directories (Media/DCIM, app containers) make SwiftUI

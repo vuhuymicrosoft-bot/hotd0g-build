@@ -1736,6 +1736,71 @@ NSDictionary *hd_write(NSString *path, NSData *data) {
     return @{ @"ok": @YES, @"path": canonical, @"bytes": @(data.length) };
 }
 
+#pragma mark - container names
+
+/// Declared here rather than imported: MobileCoreServices ships no public header.
+/// Only selectors we actually call are declared, and every class is checked with
+/// NSClassFromString before use, so a missing framework degrades to no names.
+@interface LSApplicationWorkspace : NSObject
++ (instancetype)defaultWorkspace;
+- (NSArray *)allApplications;
+@end
+
+@interface LSApplicationProxy : NSObject
+- (NSString *)bundleIdentifier;
+- (NSString *)localizedName;
+- (NSURL *)dataContainerURL;
+- (NSURL *)bundleContainerURL;
+@end
+
+/// Map the UUID that names each app's data / bundle container to its bundle id and
+/// display name. The containers root lists bare UUIDs, so without this the browser
+/// shows rows nobody can identify. LSApplicationWorkspace is private, but it answers
+/// in-process; reading each container's MCM metadata plist instead would need one
+/// sandbox extension per app.
+/// Called from ShimRunner's serial queue, so the cache needs no lock.
+NSDictionary *hd_app_map(NSString *dir) {
+    static NSString *cachedDir;
+    static NSDictionary *cachedMap;
+    static NSTimeInterval cachedAt;
+
+    if (!dir.length) return @{};
+    NSTimeInterval now = NSDate.timeIntervalSinceReferenceDate;
+    if (cachedMap && [cachedDir isEqualToString:dir] && now - cachedAt < 60) return cachedMap;
+
+    Class wsClass = NSClassFromString(@"LSApplicationWorkspace");
+    if (!wsClass) return @{};
+    LSApplicationWorkspace *ws = [wsClass defaultWorkspace];
+    if (![ws respondsToSelector:@selector(allApplications)]) return @{};
+
+    NSArray *apps = [ws allApplications];
+    NSMutableDictionary *map = [NSMutableDictionary dictionaryWithCapacity:apps.count * 2];
+    for (id app in apps) {
+        if (![app isKindOfClass:NSClassFromString(@"LSApplicationProxy")]) continue;
+        LSApplicationProxy *proxy = (LSApplicationProxy *)app;
+        NSString *bid = [proxy respondsToSelector:@selector(bundleIdentifier)]
+                            ? proxy.bundleIdentifier : nil;
+        NSString *name = [proxy respondsToSelector:@selector(localizedName)]
+                             ? proxy.localizedName : nil;
+        NSArray *urls = @[];
+        if ([proxy respondsToSelector:@selector(dataContainerURL)])
+            urls = [urls arrayByAddingObject:proxy.dataContainerURL ?: [NSNull null]];
+        if ([proxy respondsToSelector:@selector(bundleContainerURL)])
+            urls = [urls arrayByAddingObject:proxy.bundleContainerURL ?: [NSNull null]];
+        for (id u in urls) {
+            if (![u isKindOfClass:NSURL.class]) continue;
+            NSString *key = [(NSURL *)u path].lastPathComponent;
+            if (!key.length) continue;
+            map[key] = @{ @"bundleId": bid ?: @"", @"name": name.length ? name : (bid ?: @"") };
+        }
+    }
+
+    cachedDir = [dir copy];
+    cachedMap = [map copy];
+    cachedAt = now;
+    return cachedMap;
+}
+
 #pragma mark - diagnostics
 
 extern mach_port_t bootstrap_port;

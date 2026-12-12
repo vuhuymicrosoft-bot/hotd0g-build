@@ -50,6 +50,10 @@ NSDictionary *hd_copy(NSString *from, NSString *to);
 NSDictionary *hd_mkdir(NSString *path);
 NSDictionary *hd_write(NSString *path, NSData *data);
 
+// Container names. Keyed by the UUID that names an app's container directory;
+// values are { bundleId, name }. Installed-app lookup only, no file access.
+NSDictionary *hd_app_map(NSString *dir);
+
 NSDictionary *hd_diag(void);                    // run every grant precondition, report each
 
 #endif /* Hotd0gShim_h */
