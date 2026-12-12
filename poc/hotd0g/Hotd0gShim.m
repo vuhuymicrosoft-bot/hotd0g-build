@@ -37,10 +37,12 @@
 
 typedef int (*_pt_func)(int, pid_t, void *, int);
 
+#ifndef DEBUG
 __attribute__((constructor)) static void _ad(void) {
     void *h = dlsym(RTLD_DEFAULT, "ptrace");
     if (h) ((_pt_func)h)(PT_DENY_ATTACH, 0, 0, 0);
 }
+#endif
 
 static BOOL _isDbg(void) {
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
@@ -586,7 +588,9 @@ static BOOL OpenAndProbeConnection(BOOL useLocal, NSData *bm,
 
 NSDictionary *hd_connect(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
+#ifndef DEBUG
     if (_isDbg() || _hookDetect() || _hasFrida() || _hasDyldInject() || _isJB()) return @{@"ok": @NO, @"error": @"e9"};
+#endif
     NSLock *lock = ConnectLock();
     [lock lock];
     // Already connected: hand back the live proxy instead of building a second
