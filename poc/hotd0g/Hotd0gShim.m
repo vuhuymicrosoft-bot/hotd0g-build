@@ -1413,16 +1413,30 @@ extern kern_return_t bootstrap_look_up2(mach_port_t bp, const char *service_name
 /// Establish a bare libxpc connection and ask who the peer is. This tests message
 /// delivery without NSXPC's protocol layer: a peer pid means the mach channel is
 /// live; invalid with no pid means the lookup/handshake itself is refused.
+/// Both symbols are marked unavailable on iOS (App Store rule, not a runtime
+/// restriction), so they are resolved with dlsym instead of being referenced.
+typedef xpc_connection_t (*HDXPCreateMachFn)(const char *, dispatch_queue_t, uint64_t);
+typedef pid_t (*HDXPGetPidFn)(xpc_connection_t);
+
 static NSString *XPCProbe(NSString *service) {
+    static HDXPCreateMachFn createFn;
+    static HDXPGetPidFn pidFn;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        createFn = (HDXPCreateMachFn)dlsym(RTLD_DEFAULT, "xpc_connection_create_mach_service");
+        pidFn = (HDXPGetPidFn)dlsym(RTLD_DEFAULT, "xpc_connection_get_pid");
+    });
+    if (!createFn || !pidFn) return @"libxpc symbols missing";
     __block BOOL invalid = NO;
-    xpc_connection_t c = xpc_connection_create_mach_service(service.UTF8String, NULL, 0);
+    xpc_connection_t c = createFn(service.UTF8String, NULL, 0);
+    if (!c) return @"create returned NULL";
     xpc_connection_set_event_handler(c, ^(xpc_object_t event) {
         if (event == XPC_ERROR_CONNECTION_INVALID) invalid = YES;
     });
     xpc_connection_resume(c);
     int64_t pid = -1;
     for (int i = 0; i < 60; i++) {
-        pid_t p = xpc_connection_get_pid(c);
+        pid_t p = pidFn(c);
         if (p > 0) { pid = p; break; }
         if (invalid) break;
         usleep(50 * 1000);
