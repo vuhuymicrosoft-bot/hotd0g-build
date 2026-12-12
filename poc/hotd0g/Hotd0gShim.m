@@ -2438,6 +2438,57 @@ NSDictionary *hd_probe_forged_bookmark(NSString *target) {
         }
     }
 
+    // The blob carries the same record three times (one per TOC table), and
+    // RebuildWithKey replaces the first match only. Every edit so far therefore left
+    // unchanged copies behind, and the resolver kept reading one of those. Rewrite every
+    // copy of the path text, with and without the file ID, in one pass.
+    NSArray *toc = BMTOCEntries(bm);
+    NSMutableArray *idOffsets = [NSMutableArray array];
+    for (NSDictionary *ent in toc)
+        if ([ent[@"key"] unsignedIntValue] == 0x2012)
+            [idOffsets addObject:ent[@"off"]];
+
+    NSString *absURL = [NSString stringWithFormat:@"file://%@/", canonical];
+    for (NSUInteger pass = 0; pass < 2; pass++) {
+        BOOL withId2 = (pass == 1);
+        if (withId2 && !targetIno) continue;
+        NSMutableDictionary *repl2 = [NSMutableDictionary dictionary];
+        NSMutableDictionary *types2 = [NSMutableDictionary dictionary];
+        for (NSDictionary *ent in toc) {
+            uint32_t k = [ent[@"key"] unsignedIntValue];
+            NSNumber *off = ent[@"off"];
+            NSData *payload = nil;
+            uint32_t t = 0;
+            if (k == 0x2002) {
+                payload = [canonical dataUsingEncoding:NSUTF8StringEncoding]; t = 0x0101;
+            } else if (k == 0x2005) {
+                payload = [absURL dataUsingEncoding:NSUTF8StringEncoding]; t = 0x0901;
+            } else if (k == 0x2012 && withId2) {
+                uint8_t l2[8];
+                for (int i = 0; i < 8; i++) l2[i] = (uint8_t)(targetIno >> (8 * i));
+                payload = [NSData dataWithBytes:l2 length:sizeof(l2)]; t = 0x0304;
+            }
+            if (!payload) continue;
+            repl2[off] = payload;
+            types2[off] = @(t);
+        }
+        if (!repl2.count) continue;
+        NSString *copyErr = nil;
+        NSData *all = RebuildLeaves(bm, repl2, types2, &copyErr);
+        if (!all) {
+            [attempts addObject:@{ @"key": @(-4 - (NSInteger)pass),
+                                   @"candidate": withId2 ? @"every copy + file ID"
+                                                         : @"every path copy",
+                                   @"state": @"error",
+                                   @"error": copyErr ?: @"rebuild failed" }];
+            continue;
+        }
+        NSMutableDictionary *a = [AttemptBookmark(all, canonical) mutableCopy];
+        a[@"key"] = @(-4 - (NSInteger)pass);
+        a[@"candidate"] = withId2 ? @"every copy + file ID" : @"every path copy";
+        [attempts addObject:a];
+    }
+
     // Last resort: drop the file-ID arrays so resolution has to fall back to the path
     // text records, which this time are rewritten to the target.
     NSData *dropped = RebuildWithKey(bm, 0x1004, nil, 0, YES, nil);
@@ -2462,6 +2513,7 @@ NSDictionary *hd_probe_forged_bookmark(NSString *target) {
               @"records": records, @"pathKeys": pathKeys,
               @"children": childrenDump, @"attempts": attempts,
               @"idRecord": @(idRec), @"baseIno": @(baseIno), @"targetIno": @(targetIno),
+              @"idOffsets": idOffsets, @"tocEntries": @(toc.count),
               @"openableAfter": @(won),
               @"error": won ? @"" : @"no forged bookmark made the target openable" };
 }

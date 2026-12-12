@@ -437,6 +437,9 @@ struct PathProbeView: View {
                           id.uint64Value,
                           (dict["baseIno"] as? NSNumber)?.uint64Value ?? 0,
                           (dict["targetIno"] as? NSNumber)?.uint64Value ?? 0)
+            let copies = (dict["idOffsets"] as? [Any])?.count ?? 0
+            let entries = (dict["tocEntries"] as? NSNumber)?.intValue ?? 0
+            out += "copies of 0x2012: \(copies) · TOC entries: \(entries)\n\n"
         }
         if let attempts = dict["attempts"] as? [[String: Any]], !attempts.isEmpty {
             out += "[attempts \(attempts.count)]\n"
