@@ -30,6 +30,7 @@
 #import <sys/stat.h>
 #import <unistd.h>
 #import <errno.h>
+#import <limits.h>
 #import <fcntl.h>
 #import <sys/utsname.h>
 #import <sys/sysctl.h>
@@ -77,6 +78,10 @@ static id<HDVoiceShortcuts> gProxy = nil;
 /// Before that the channel is unproven: hd_connect reports failure but keeps it, so
 /// the one interesting call can still be attempted instead of only re-timing out.
 static BOOL gConnReady = NO;
+/// Set by the interruption/invalidation handlers. Such a connection cannot be
+/// revived by sending more calls, so hd_connect must build a fresh one instead of
+/// holding on to the dead channel (which is what kept every retry failing).
+static BOOL gConnDead = NO;
 
 /// Last connection-level events, in order. "no reply" alone cannot distinguish a
 /// refused mach lookup from a daemon that got the message and said nothing, so the
@@ -306,6 +311,8 @@ static NSString *TokenClass(NSData *token) {
     return @"unknown";
 }
 
+static NSString *gLoadSummary = nil;
+
 static void LoadFrameworks(void) {
     const char *paths[] = {
         "/System/Library/PrivateFrameworks/VoiceShortcuts.framework/VoiceShortcuts",
@@ -314,10 +321,14 @@ static void LoadFrameworks(void) {
         "/System/Library/PrivateFrameworks/WorkflowKit.framework/WorkflowKit",
         "/System/Library/Frameworks/FileProvider.framework/FileProvider",
     };
+    NSMutableArray<NSString *> *summary = [NSMutableArray array];
     for (int i = 0; i < 5; i++) {
         void *h = dlopen(paths[i], RTLD_NOW);
-        L(@"dlopen %s -> %s", strrchr(paths[i], '/') + 1, h ? "ok" : dlerror());
+        const char *base = strrchr(paths[i], '/') + 1;
+        L(@"dlopen %s -> %s", base, h ? "ok" : dlerror());
+        [summary addObject:[NSString stringWithFormat:@"%s=%s", base, h ? "ok" : "FAIL"]];
     }
+    gLoadSummary = [summary componentsJoinedByString:@" "];
 }
 
 static NSLock *ConnectLock(void) {
@@ -334,6 +345,14 @@ NSDictionary *hd_connect(void) {
     // Already connected: hand back the live proxy instead of building a second
     // connection over the globals the first proxy still points at. Two concurrent
     // connects previously released gConn underneath an in-flight proxy and trapped.
+    if (gProxy && gConn && gConnDead) {
+        ConnEvent(@"dropping dead connection before rebuild");
+        [gConn invalidate];
+        gConn = nil;
+        gProxy = nil;
+        gConnReady = NO;
+        gConnDead = NO;
+    }
     if (gProxy && gConn) {
         [lock unlock];
         if (gConnReady) {
@@ -367,8 +386,8 @@ NSDictionary *hd_connect(void) {
     L(real ? @"interface built from REAL VCVoiceShortcutManagerXPCInterface"
            : @"WARNING: real protocol absent, using local declaration");
     [gConn setRemoteObjectInterface:iface];
-    [gConn setInterruptionHandler:^{ ConnEvent(@"connection INTERRUPTED"); L(@"!! INTERRUPTED"); }];
-    [gConn setInvalidationHandler:^{ ConnEvent(@"connection INVALIDATED"); L(@"!! INVALIDATED"); }];
+    [gConn setInterruptionHandler:^{ gConnDead = YES; ConnEvent(@"connection INTERRUPTED"); L(@"!! INTERRUPTED"); }];
+    [gConn setInvalidationHandler:^{ gConnDead = YES; ConnEvent(@"connection INVALIDATED"); L(@"!! INVALIDATED"); }];
     [gConn resume];
     ConnEvent(@"connection resumed");
     L(@"xpc_connect com.apple.siri.VoiceShortcuts.xpc -> resumed");
@@ -1453,6 +1472,11 @@ static NSString *XPCProbe(NSString *service) {
 typedef int (*HDProcListAllPidsFn)(void *, int);
 typedef int (*HDProcNameFn)(int, void *, uint32_t);
 
+/// Raw result of the last proc_listallpids call so diagnostics can distinguish
+/// "symbol missing" (INT_MIN) from "sandbox returned 0" (0) from an error (-1).
+static int gProcRaw = INT_MIN;
+static int gProcErrno = 0;
+
 static NSArray<NSString *> *RunningDaemonNames(void) {
     static HDProcListAllPidsFn listFn;
     static HDProcNameFn nameFn;
@@ -1461,11 +1485,13 @@ static NSArray<NSString *> *RunningDaemonNames(void) {
         listFn = (HDProcListAllPidsFn)dlsym(RTLD_DEFAULT, "proc_listallpids");
         nameFn = (HDProcNameFn)dlsym(RTLD_DEFAULT, "proc_name");
     });
-    if (!listFn || !nameFn) return nil;
+    if (!listFn || !nameFn) { gProcRaw = INT_MIN; return nil; }
     int cap = 4096;
     pid_t *pids = malloc(sizeof(pid_t) * (size_t)cap);
     if (!pids) return nil;
     int n = listFn(pids, cap * (int)sizeof(pid_t));
+    gProcRaw = n;
+    gProcErrno = errno;
     NSMutableArray *hits = [NSMutableArray array];
     for (int i = 0; i < n && i < cap; i++) {
         char name[64] = {0};
@@ -1521,11 +1547,13 @@ static NSArray<NSString *> *DaemonEntitlementStrings(NSString *path) {
             if (len >= 8 && len <= 180) {
                 NSString *s = [[NSString alloc] initWithBytes:b + start length:len
                                                      encoding:NSASCIIStringEncoding];
-                if (s && [s hasPrefix:@"com.apple"] &&
-                    ([s containsString:@"shortcut"] || [s containsString:@"siri"] ||
-                     [s containsString:@"entitle"] || [s containsString:@"private"] ||
-                     [s containsString:@"allowFileBookmarks"]))
-                    [set addObject:s];
+                BOOL interesting = [s containsString:@"allowFileBookmarks"] ||
+                                   [s containsString:@"BookmarksAccess"] ||
+                                   [s containsString:@"entitlement"] ||
+                                   ([s hasPrefix:@"com.apple"] &&
+                                    ([s containsString:@"shortcut"] || [s containsString:@"siri"] ||
+                                     [s containsString:@"private"]));
+                if (s && interesting) [set addObject:s];
             }
             inRun = NO;
             if (set.count > 60) break;
@@ -1548,6 +1576,7 @@ NSDictionary *hd_diag(void) {
     NSDictionary *c = hd_connect();
     [lines addObject:[NSString stringWithFormat:@"connect ok=%@ protocol=%@ control=%@ error=%@",
                       c[@"ok"], c[@"protocolReal"], c[@"control"] ?: @"-", c[@"error"] ?: @"-"]];
+    [lines addObject:[NSString stringWithFormat:@"dlopen: %@", gLoadSummary ?: @"not attempted"]];
 
     NSArray<NSString *> *events = nil;
     @synchronized (ConnEventsLock()) { events = gConnEvents ? [gConnEvents copy] : nil; }
@@ -1620,11 +1649,12 @@ NSDictionary *hd_diag(void) {
                 [name isEqualToString:@"SpringBoard"])
                 if (![hits containsObject:name]) [hits addObject:name];
         }
-        [lines addObject:[NSString stringWithFormat:@"processes (%lu visible): %@",
-                          (unsigned long)allProcs.count,
+        [lines addObject:[NSString stringWithFormat:@"processes (%lu visible, raw=%d errno=%d): %@",
+                          (unsigned long)allProcs.count, gProcRaw, gProcErrno,
                           hits.count ? [hits componentsJoinedByString:@","] : @"no siri/shortcut daemon"]];
     } else {
-        [lines addObject:@"processes: libproc unavailable"];
+        [lines addObject:[NSString stringWithFormat:@"processes: libproc unavailable (raw=%d errno=%d)",
+                          gProcRaw, gProcErrno]];
     }
 
     // Signature of this app, as the daemon's audit token sees it.
