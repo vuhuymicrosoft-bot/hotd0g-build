@@ -16,6 +16,7 @@ struct PathProbeView: View {
 
     @State private var workaroundBusy = false
     @State private var workaround: [String: Any] = [:]
+    @State private var reportURL: URL?
 
     private static let presets = [
         "/private/var", "/private/var/root", "/private/var/db",
@@ -82,6 +83,14 @@ struct PathProbeView: View {
                         .foregroundStyle(workaround.bool("ok") ? Color.green : Color.orange)
                     if let e = workaround["error"] as? String, !e.isEmpty {
                         Text(e).font(.caption2).foregroundStyle(.secondary)
+                    }
+                    if let url = reportURL {
+                        ShareLink(item: url) {
+                            Label("Share report (.txt)", systemImage: "square.and.arrow.up")
+                        }
+                        Text(url.lastPathComponent)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
                     }
                     if let records = workaround["records"] as? [[String: Any]], !records.isEmpty {
                         DisclosureGroup("Bookmark records (\(records.count))") {
@@ -319,15 +328,103 @@ struct PathProbeView: View {
         guard !workaroundBusy else { return }
         workaroundBusy = true
         workaround = [:]
+        reportURL = nil
         let target = path
         Task { @MainActor in
-            workaround = await ShimRunner.run {
+            let r = await ShimRunner.run {
                 switch kind {
                 case .forged: return hd_probe_forged_bookmark(target) as? [String: Any] ?? [:]
                 case .symlink: return hd_probe_symlink(target) as? [String: Any] ?? [:]
                 }
             }
+            workaround = r
+            switch kind {
+            case .forged: reportURL = writeReport(kind: kind, target: target, dict: r)
+            case .symlink: break
+            }
             workaroundBusy = false
+        }
+    }
+
+    /// One readable .txt in Documents: summary, every attempt, the component arrays, and
+    /// the raw JSON. ShareLink hands it to AirDrop/Files/Messages as-is.
+    private func writeReport(kind: Kind, target: String, dict: [String: Any]) -> URL? {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyyMMdd-HHmmss"
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        let stamp = fmt.string(from: Date())
+        let slug = target.replacingOccurrences(of: "/", with: "_")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+        let kindName: String
+        switch kind {
+        case .forged: kindName = "forge"
+        case .symlink: kindName = "workaround"
+        }
+        let name = "\(kindName)-\(slug.isEmpty ? "root" : slug)-\(stamp).txt"
+        guard let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        else { return nil }
+        let url = dir.appendingPathComponent(name)
+
+        var out = """
+        hotd0g bookmark workaround report
+        date: \(ISO8601DateFormatter().string(from: Date()))
+        target: \(target)
+        result: \(dict.bool("ok") ? "unlocked" : "no luck")
+        error: \(text(dict["error"]))
+
+        """
+
+        if let base = dict["base"] as? String, !base.isEmpty {
+            out += "base: \(base)\n\n"
+        }
+        if let attempts = dict["attempts"] as? [[String: Any]], !attempts.isEmpty {
+            out += "[attempts \(attempts.count)]\n"
+            for a in attempts {
+                out += "key \(hexKey(a["key"]))"
+                if a["child"] != nil { out += " child \(hexKey(a["child"]))" }
+                out += " · \(text(a["candidate"])) → \(text(a["state"]))"
+                out += " · target=\(yesNo(a["targetOpenable"])) resolved=\(yesNo(a["resolvedOpenable"]))\n"
+                let res = text(a["resolved"])
+                if !res.isEmpty { out += "    resolved: \(res)\n" }
+                let tc = text(a["tokenClass"])
+                if !tc.isEmpty && tc != "none" { out += "    token: \(tc) \(text(a["tokenBytes"]))B\n" }
+                let e = text(a["error"])
+                if !e.isEmpty { out += "    error: \(e)\n" }
+            }
+            out += "\n"
+        }
+        if let arrays = dict["children"] as? [[String: Any]], !arrays.isEmpty {
+            out += "[path component arrays]\n"
+            for arr in arrays {
+                out += "array \(hexKey(arr["key"])) off \(hexKey(arr["off"]))\n"
+                for (i, c) in (arr["children"] as? [[String: Any]] ?? []).enumerated() {
+                    let t = text(c["text"])
+                    let shown = t.isEmpty ? text(c["preview"]) : t
+                    out += "  [\(i)] off \(hexKey(c["off"])) \(hexType(c["type"])) \(text(c["len"]))B \(shown)\n"
+                }
+            }
+            out += "\n"
+        }
+        if let records = dict["records"] as? [[String: Any]], !records.isEmpty {
+            out += "[TOC records]\n"
+            for rec in records {
+                let t = text(rec["text"])
+                let shown = t.isEmpty ? text(rec["preview"]) : t
+                out += "key \(hexKey(rec["key"])) \(hexType(rec["type"])) \(text(rec["len"]))B \(shown)\n"
+            }
+            out += "\n"
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: dict,
+                                                  options: [.prettyPrinted, .sortedKeys]),
+           let json = String(data: data, encoding: .utf8) {
+            out += "[raw json]\n\(json)\n"
+        }
+
+        do {
+            try out.write(to: url, atomically: true, encoding: .utf8)
+            return url
+        } catch {
+            return nil
         }
     }
 
