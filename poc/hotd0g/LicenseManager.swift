@@ -102,15 +102,14 @@ final class _XLM: ObservableObject {
                 guard let data = data else {
                     completion("No data"); return
                 }
-                guard let http = resp as? HTTPURLResponse,
-                      (200..<300).contains(http.statusCode) else {
-                    let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                    completion("Server unavailable (\(status))"); return
-                }
                 guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                     let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
                     let raw = String(data: data, encoding: .utf8) ?? "?"
                     completion("Parse error (\(status)): \(raw.prefix(120))"); return
+                }
+                guard let http = resp as? HTTPURLResponse,
+                      (200..<300).contains(http.statusCode) else {
+                    completion(json["error"] as? String ?? "Server unavailable"); return
                 }
                 guard json["ok"] as? Bool == true else {
                     completion(json["error"] as? String ?? "Server rejected"); return
