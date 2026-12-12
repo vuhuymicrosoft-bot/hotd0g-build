@@ -749,7 +749,10 @@ static BOOL HDResolveBookmark(NSData *bm, NSString **outURL, NSData **outScope,
     gConnReady = YES;              // any reply proves the channel works
     gConnDead = NO;
     if (!scope.length) {
-        if (resolveError.code == 4097) gConnDead = YES;
+        // 4097 (invalid) and 4101 ("couldn't communicate with a helper application")
+        // both mean the channel or the daemon went away; the next call must reconnect.
+        if (resolveError && (resolveError.code == 4097 || resolveError.code == 4101))
+            gConnDead = YES;
         if (outErr)
             *outErr = kvcError.length ? kvcError
                     : (resolveError ? [NSString stringWithFormat:@"%@ %ld %@",
@@ -1863,6 +1866,8 @@ NSDictionary *hd_probe_path(NSString *path) {
                                                   @"", item) ?: @{}) mutableCopy];
     ph[@"item"] = item;
     ph[@"openableAfter"] = @(VerifyOpenable(canonical));
+    if ([ph[@"path"] isKindOfClass:NSString.class] && [ph[@"path"] length])
+        ph[@"resolvedOpenable"] = @(VerifyOpenable(ph[@"path"]));
     routes[@"photos"] = ph;
 
     unsigned long long ino = statable ? (unsigned long long)st.st_ino : 0;
@@ -1873,6 +1878,11 @@ NSDictionary *hd_probe_path(NSString *path) {
                                 [NSString stringWithFormat:@"fid=%llu", ino]) ?: @{}) mutableCopy];
         fd[@"fid"] = @(ino);
         fd[@"openableAfter"] = @(VerifyOpenable(canonical));
+        // A fid can resolve to a different path than the one asked about — inode
+        // numbering is not shared with the provider's namespace — so report what
+        // the token actually unlocked, not just whether the target opened.
+        if ([fd[@"path"] isKindOfClass:NSString.class] && [fd[@"path"] length])
+            fd[@"resolvedOpenable"] = @(VerifyOpenable(fd[@"path"]));
         routes[@"fid"] = fd;
     } else {
         routes[@"fid"] = @{ @"state": @"skip",

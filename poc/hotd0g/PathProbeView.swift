@@ -143,9 +143,14 @@ struct PathProbeView: View {
                         .textSelection(.enabled)
                 }
                 if let tc = r["tokenClass"] as? String, tc != "none" {
-                    Text("token \(tc) · \(r["tokenBytes"] as? NSNumber ?? 0)B · openableAfter=\(yesNo(r["openableAfter"]))")
+                    Text("token \(tc) · \(r["tokenBytes"] as? NSNumber ?? 0)B · target openable=\(yesNo(r["openableAfter"]))")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                    if let resolvedOpen = r["resolvedOpenable"] {
+                        Text("resolved path openable=\(yesNo(resolvedOpen))")
+                            .font(.caption2)
+                            .foregroundStyle((resolvedOpen as? Bool) == true ? Color.green : Color.secondary)
+                    }
                 }
                 if let e = r["error"] as? String, !e.isEmpty {
                     Text(e).font(.caption2).foregroundStyle(.red)
