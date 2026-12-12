@@ -72,27 +72,32 @@ final class _XM: ObservableObject {
 
     private init() {
         let defaults = UserDefaults.standard
-        server = Self._kcGet(Self._s(Self._sk4)) ?? defaults.string(forKey: Self._s(Self._sk4)) ?? ""
-        if !server.isEmpty && defaults.string(forKey: Self._s(Self._sk4)) != nil {
-            Self._kcSet(server, key: Self._s(Self._sk4))
-            defaults.removeObject(forKey: Self._s(Self._sk4))
+        // Migrate all legacy UserDefaults to Keychain
+        for sk in [Self._sk1, Self._sk2, Self._sk4, Self._sk5] {
+            let k = Self._s(sk)
+            if Self._kcGet(k) == nil, let v = defaults.string(forKey: k) {
+                Self._kcSet(v, key: k)
+                defaults.removeObject(forKey: k)
+            }
         }
-        if let stored = defaults.string(forKey: Self._s(Self._sk1)),
+        if let atStr = defaults.object(forKey: Self._s(Self._sk3)) as? Date {
+            Self._kcSet("\(Int(atStr.timeIntervalSince1970))", key: Self._s(Self._sk3))
+            defaults.removeObject(forKey: Self._s(Self._sk3))
+        }
+
+        server = Self._kcGet(Self._s(Self._sk4)) ?? ""
+        if let stored = Self._kcGet(Self._s(Self._sk1)),
            let canonical = Self._canon(stored) {
             key = Self._fmt(canonical)
-            token = Self._kcGet(Self._s(Self._sk2)) ?? defaults.string(forKey: Self._s(Self._sk2)) ?? ""
-            dk = Self._kcGet(Self._s(Self._sk5)) ?? defaults.string(forKey: Self._s(Self._sk5)) ?? ""
+            token = Self._kcGet(Self._s(Self._sk2)) ?? ""
+            dk = Self._kcGet(Self._s(Self._sk5)) ?? ""
             if !token.isEmpty {
                 activated = true
-                activatedAt = defaults.object(forKey: Self._s(Self._sk3)) as? Date
+                if let atStr = Self._kcGet(Self._s(Self._sk3)), let atVal = Double(atStr) {
+                    activatedAt = Date(timeIntervalSince1970: atVal)
+                }
                 if let expStr = Self._kcGet(Self._s(Self._sk6)), let expVal = Double(expStr) {
                     expiresAt = Date(timeIntervalSince1970: expVal)
-                }
-                if Self._kcGet(Self._s(Self._sk2)) == nil {
-                    Self._kcSet(token, key: Self._s(Self._sk2))
-                    Self._kcSet(dk, key: Self._s(Self._sk5))
-                    defaults.removeObject(forKey: Self._s(Self._sk2))
-                    defaults.removeObject(forKey: Self._s(Self._sk5))
                 }
             }
         }
@@ -215,25 +220,22 @@ final class _XM: ObservableObject {
     private func _store(formatted: String, token: String, dk dkv: String, exp: Int = 0) {
         key = formatted; self.token = token; self.dk = dkv; activated = true; activatedAt = Date()
         if exp > 0 { expiresAt = Date(timeIntervalSince1970: Double(exp)) }
-        let d = UserDefaults.standard
-        d.set(formatted, forKey: Self._s(Self._sk1))
-        d.set(activatedAt, forKey: Self._s(Self._sk3))
+        Self._kcSet(formatted, key: Self._s(Self._sk1))
         Self._kcSet(token, key: Self._s(Self._sk2))
+        Self._kcSet("\(Int(activatedAt!.timeIntervalSince1970))", key: Self._s(Self._sk3))
         Self._kcSet(dkv, key: Self._s(Self._sk5))
         if exp > 0 { Self._kcSet("\(exp)", key: Self._s(Self._sk6)) }
     }
 
     private func _clear() {
         key = ""; token = ""; dk = ""; activated = false; activatedAt = nil; expiresAt = nil
+        for sk in [Self._sk1, Self._sk2, Self._sk3, Self._sk5, Self._sk6, Self._sk7] {
+            Self._kcDel(Self._s(sk))
+        }
         let d = UserDefaults.standard
-        d.removeObject(forKey: Self._s(Self._sk1))
-        d.removeObject(forKey: Self._s(Self._sk2))
-        d.removeObject(forKey: Self._s(Self._sk3))
-        d.removeObject(forKey: Self._s(Self._sk5))
-        Self._kcDel(Self._s(Self._sk2))
-        Self._kcDel(Self._s(Self._sk5))
-        Self._kcDel(Self._s(Self._sk6))
-        Self._kcDel(Self._s(Self._sk7))
+        for sk in [Self._sk1, Self._sk2, Self._sk3, Self._sk5] {
+            d.removeObject(forKey: Self._s(sk))
+        }
     }
 
     static func _verifyEd25519(sig: String, pub: String, token: String, dk: String, exp: Int) -> Bool {

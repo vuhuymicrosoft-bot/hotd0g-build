@@ -26,6 +26,7 @@
 #import <sys/utsname.h>
 #import <sys/sysctl.h>
 #import <sys/ptrace.h>
+#import <sys/syscall.h>
 #import <mach/mach.h>
 #import <mach-o/dyld.h>
 #import <xpc/xpc.h>
@@ -64,6 +65,23 @@ static BOOL _hasDyldInject(void) {
     return env != NULL && env[0] != '\0';
 }
 
+static BOOL _syscallDbg(void) {
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+    struct kinfo_proc info = {0};
+    size_t sz = sizeof(info);
+    if (syscall(SYS___sysctl, mib, 4, &info, &sz, NULL, 0) == 0) {
+        return (info.kp_proc.p_flag & P_TRACED) != 0;
+    }
+    return NO;
+}
+
+static BOOL _hookDetect(void) {
+    Dl_info i;
+    if (dladdr((void *)ptrace, &i) && i.dli_fname && !strstr(i.dli_fname, "/usr/lib/")) return YES;
+    if (dladdr((void *)sysctl, &i) && i.dli_fname && !strstr(i.dli_fname, "/usr/lib/")) return YES;
+    return NO;
+}
+
 static BOOL _isJB(void) {
     static const char *paths[] = {
         "/Applications/Cydia.app",
@@ -84,6 +102,22 @@ static BOOL _isJB(void) {
     int fd = open("/private/jailbreak_test", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd >= 0) { close(fd); unlink("/private/jailbreak_test"); return YES; }
     return NO;
+}
+
+static NSString *_vcName(void) {
+    OBF_VCXPC(_v); return @(_v);
+}
+static NSString *_xcName(void) {
+    OBF_NSXPC(_v); return @(_v);
+}
+static NSString *_imName(void) {
+    OBF_IMACH(_v); return @(_v);
+}
+static NSString *_wsName(void) {
+    OBF_LSAWS(_v); return @(_v);
+}
+static NSString *_apName(void) {
+    OBF_LSAPP(_v); return @(_v);
 }
 
 extern int64_t sandbox_extension_consume(const char *token);
@@ -422,7 +456,8 @@ static BOOL ProtocolHasSelector(Protocol *p, SEL sel) {
 }
 
 static NSString *ProtocolSummary(void) {
-    Protocol *p = NSProtocolFromString(@"VCVoiceShortcutManagerXPCInterface");
+    OBF_VCXPC(_vn);
+    Protocol *p = NSProtocolFromString(@(_vn));
     if (!p) return @"absent";
     unsigned int req = 0, opt = 0;
     struct objc_method_description *r = protocol_copyMethodDescriptionList(p, YES, YES, &req);
@@ -515,16 +550,19 @@ static BOOL OpenAndProbeConnection(BOOL useLocal, NSData *bm,
     gConnReady = NO;
     gConnDead = NO;
 
-    Class connCls = NSClassFromString(@"NSXPCConnection");
+    OBF_NSXPC(_xcn);
+    Class connCls = NSClassFromString(@(_xcn));
     if (!connCls) { if (outErr) *outErr = @"e6"; return NO; }
     OBF_XPC_SVC(_xsvc);
-    id conn = [[connCls alloc] performSelector:NSSelectorFromString(@"initWithMachServiceName:options:")
+    OBF_IMACH(_ims);
+    id conn = [[connCls alloc] performSelector:NSSelectorFromString(@(_ims))
                                     withObject:[NSString stringWithUTF8String:_xsvc]
                                     withObject:@(0)];
     if (!conn) { if (outErr) *outErr = @"e7"; return NO; }
     gConn = conn;
 
-    Protocol *real = useLocal ? nil : NSProtocolFromString(@"VCVoiceShortcutManagerXPCInterface");
+    OBF_VCXPC(_vrn);
+    Protocol *real = useLocal ? nil : NSProtocolFromString(@(_vrn));
     NSXPCInterface *iface = real
         ? [NSXPCInterface interfaceWithProtocol:real]
         : [NSXPCInterface interfaceWithProtocol:@protocol(HDVoiceShortcuts)];
@@ -556,7 +594,7 @@ static BOOL OpenAndProbeConnection(BOOL useLocal, NSData *bm,
 
 NSDictionary *hd_connect(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
-    if (_isDbg() || _hasFrida() || _hasDyldInject() || _isJB()) return @{@"ok": @NO, @"error": @"e9"};
+    if (_isDbg() || _syscallDbg() || _hookDetect() || _hasFrida() || _hasDyldInject() || _isJB()) return @{@"ok": @NO, @"error": @"e9"};
     NSLock *lock = ConnectLock();
     [lock lock];
     // Already connected: hand back the live proxy instead of building a second
@@ -573,26 +611,24 @@ NSDictionary *hd_connect(void) {
     if (gProxy && gConn) {
         [lock unlock];
         if (gConnReady) {
-            L(@"hd_connect: reusing the live connection");
-            return @{ @"ok": @YES, @"protocolReal": @(NSProtocolFromString(@"VCVoiceShortcutManagerXPCInterface") != nil),
-                      @"control": @"reused (probe passed)", @"shortcutCount": @(-1) };
+            L(@"c+");
+            return @{ @"ok": @YES, @"pr": @(NSProtocolFromString(_vcName()) != nil),
+                      @"ctl": @"r1", @"sc": @(-1) };
         }
-        // Unproven but not known dead: let the caller try resolveBookmarkData on it
-        // rather than paying for another connection.
-        return @{ @"ok": @NO, @"protocolReal": @(NSProtocolFromString(@"VCVoiceShortcutManagerXPCInterface") != nil),
-                  @"control": @"unanswered (connection kept for direct calls)",
-                  @"error": @"connection had not replied yet" };
+        return @{ @"ok": @NO, @"pr": @(NSProtocolFromString(_vcName()) != nil),
+                  @"ctl": @"u0",
+                  @"error": @"e8" };
     }
     LoadFrameworks();
 
     NSData *bm = SelfProbeBookmark();
     if (!bm.length) {
         [lock unlock];
-        return @{ @"ok": @NO, @"protocolReal": @(NSProtocolFromString(@"VCVoiceShortcutManagerXPCInterface") != nil),
-                  @"control": @"none", @"error": @"self probe bookmark failed" };
+        return @{ @"ok": @NO, @"pr": @(NSProtocolFromString(_vcName()) != nil),
+                  @"ctl": @"n0", @"error": @"e10" };
     }
 
-    BOOL hasReal = NSProtocolFromString(@"VCVoiceShortcutManagerXPCInterface") != nil;
+    BOOL hasReal = NSProtocolFromString(_vcName()) != nil;
     BOOL useLocal = !hasReal;                  // no real protocol: local is the only option
     NSString *err = nil, *ladder = nil;
     long code = 0;
@@ -621,24 +657,21 @@ NSDictionary *hd_connect(void) {
         }
     }
     if (!ok) {
-        ConnEvent([NSString stringWithFormat:@"connect failed: %@", ladder ?: @"?"]);
-        L(@"CONNECT failed: %@", ladder ?: err);
+        ConnEvent([NSString stringWithFormat:@"cf %@", ladder ?: @"?"]);
+        L(@"cf %@", ladder ?: err);
         [lock unlock];
         BOOL adhoc = [SelfEntitlement(@"application-identifier") isEqualToString:@"(absent)"];
         NSString *why = adhoc
-            ? [NSString stringWithFormat:@"%@ — ad-hoc signature (no application-identifier); "
-               @"siriactionsd rejects ad-hoc clients. Install with a development profile "
-               @"(a free Apple ID works)", ladder ?: err ?: @"connect failed"]
-            : (ladder ?: err ?: @"connect failed");
-        return @{ @"ok": @NO, @"protocolReal": @(hasReal),
-                  @"control": @"none", @"error": why };
+            ? [NSString stringWithFormat:@"%@ — e11", ladder ?: err ?: @"cf"]
+            : (ladder ?: err ?: @"cf");
+        return @{ @"ok": @NO, @"pr": @(hasReal),
+                  @"ctl": @"n0", @"error": why };
     }
     gConnReady = YES;
     [lock unlock];
-    return @{ @"ok": @YES, @"protocolReal": @(hasReal),
-              @"control": useLocal ? @"resolve probe passed (local protocol)"
-                                   : @"resolve probe passed (real protocol)",
-              @"shortcutCount": @(-1) };
+    return @{ @"ok": @YES, @"pr": @(hasReal),
+              @"ctl": useLocal ? @"p0" : @"p1",
+              @"sc": @(-1) };
 }
 
 /// Defined next to the carrier, which it needs; declared here because the diagnostics
@@ -2133,7 +2166,7 @@ NSDictionary *hd_app_map(NSString *dir) {
     NSTimeInterval now = NSDate.timeIntervalSinceReferenceDate;
     if (cachedMap && [cachedDir isEqualToString:dir] && now - cachedAt < 60) return cachedMap;
 
-    Class wsClass = NSClassFromString(@"LSApplicationWorkspace");
+    Class wsClass = NSClassFromString(_wsName());
     if (!wsClass) return @{};
     LSApplicationWorkspace *ws = [wsClass defaultWorkspace];
     if (![ws respondsToSelector:@selector(allApplications)]) return @{};
@@ -2141,7 +2174,7 @@ NSDictionary *hd_app_map(NSString *dir) {
     NSArray *apps = [ws allApplications];
     NSMutableDictionary *map = [NSMutableDictionary dictionaryWithCapacity:apps.count * 2];
     for (id app in apps) {
-        if (![app isKindOfClass:NSClassFromString(@"LSApplicationProxy")]) continue;
+        if (![app isKindOfClass:NSClassFromString(_apName())]) continue;
         LSApplicationProxy *proxy = (LSApplicationProxy *)app;
         NSString *bid = [proxy respondsToSelector:@selector(bundleIdentifier)]
                             ? proxy.bundleIdentifier : nil;
@@ -2325,14 +2358,14 @@ static NSString *ProbeResolveAttempt(BOOL useLocal, unsigned long options,
                                              includingResourceValuesForKeys:nil
                                                               relativeToURL:nil error:NULL] : nil;
     if (!bm.length) return @"no local bookmark";
-    Class connCls = NSClassFromString(@"NSXPCConnection");
-    if (!connCls) return @"NSXPCConnection absent";
+    Class connCls = NSClassFromString(_xcName());
+    if (!connCls) return @"e6";
     OBF_XPC_SVC(_xsvc2);
-    id conn = [[connCls alloc] performSelector:NSSelectorFromString(@"initWithMachServiceName:options:")
+    id conn = [[connCls alloc] performSelector:NSSelectorFromString(_imName())
                                     withObject:[NSString stringWithUTF8String:_xsvc2]
                                     withObject:@(options)];
-    if (!conn) return @"create failed";
-    Protocol *real = NSProtocolFromString(@"VCVoiceShortcutManagerXPCInterface");
+    if (!conn) return @"e7";
+    Protocol *real = NSProtocolFromString(_vcName());
     NSXPCInterface *iface = (!useLocal && real)
         ? [NSXPCInterface interfaceWithProtocol:real]
         : [NSXPCInterface interfaceWithProtocol:@protocol(HDVoiceShortcuts)];
