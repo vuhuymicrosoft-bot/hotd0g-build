@@ -15,11 +15,15 @@ struct _XV: View {
 
     var body: some View {
         VStack(spacing: 0) {
+#if LICENSE_GATE_DISABLED
+            mainView
+#else
             if store.activated {
                 mainView
             } else {
                 gateView
             }
+#endif
         }
         .alert(alertTitle, isPresented: $showAlert) {
             Button("OK", role: .cancel) {}
