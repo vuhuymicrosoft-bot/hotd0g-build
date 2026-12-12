@@ -2046,6 +2046,31 @@ NSDictionary *hd_probe_forged_bookmark(NSString *target) {
             a[@"candidate"] = cand;
             [attempts addObject:a];
         }
+        // A path record may be a component ("mobile") or a longer string whose
+        // spelling we cannot predict; swapping just the component keeps whatever
+        // prefix the record carries and yields private/var/containers either way.
+        uint32_t rt = 0;
+        NSData *rec = BMRecordFor(bm, k.unsignedIntValue, &rt);
+        NSString *text = [[NSString alloc] initWithData:rec encoding:NSUTF8StringEncoding];
+        if (text.length) {
+            NSString *swapped = [text stringByReplacingOccurrencesOfString:@"mobile"
+                                                                withString:@"containers"];
+            if (![swapped isEqualToString:text] && ![candidates containsObject:swapped]) {
+                NSString *err = nil;
+                NSData *forged = RebuildWithKey(bm, k.unsignedIntValue,
+                                                [swapped dataUsingEncoding:NSUTF8StringEncoding],
+                                                0x0101, NO, &err);
+                if (!forged) {
+                    [attempts addObject:@{ @"key": k, @"candidate": swapped,
+                                           @"state": @"error", @"error": err ?: @"rebuild failed" }];
+                } else {
+                    NSMutableDictionary *a = [AttemptBookmark(forged, canonical) mutableCopy];
+                    a[@"key"] = k;
+                    a[@"candidate"] = swapped;
+                    [attempts addObject:a];
+                }
+            }
+        }
     }
     // A bookmark can carry the path twice (volume-relative and absolute); rewriting
     // only one of them leaves the pair inconsistent, so try all of them at once.

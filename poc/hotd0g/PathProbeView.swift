@@ -83,10 +83,31 @@ struct PathProbeView: View {
                     if let e = workaround["error"] as? String, !e.isEmpty {
                         Text(e).font(.caption2).foregroundStyle(.secondary)
                     }
+                    if let records = workaround["records"] as? [[String: Any]], !records.isEmpty {
+                        DisclosureGroup("Bookmark records (\(records.count))") {
+                            ForEach(Array(records.enumerated()), id: \.offset) { _, rec in
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("key \(hexKey(rec["key"])) · type \(hexType(rec["type"])) · \(text(rec["len"]))B")
+                                    let t = text(rec["text"])
+                                    if !t.isEmpty {
+                                        Text(t).textSelection(.enabled)
+                                    } else {
+                                        Text(text(rec["preview"])).foregroundStyle(.secondary)
+                                    }
+                                }
+                                .font(.caption2.monospaced())
+                            }
+                        }
+                    }
+                    if let keys = workaround["pathKeys"] as? [Any], !keys.isEmpty {
+                        Text("path records: \(keys.map { hexKey($0) }.joined(separator: " "))")
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
                     if let attempts = workaround["attempts"] as? [[String: Any]] {
                         ForEach(Array(attempts.enumerated()), id: \.offset) { _, a in
                             VStack(alignment: .leading, spacing: 1) {
-                                Text("key \(text(a["key"])) · \(text(a["candidate"])) → \(text(a["state"]))")
+                                Text("key \(hexKey(a["key"])) · \(text(a["candidate"])) → \(text(a["state"]))")
                                 if a["targetOpenable"] != nil {
                                     Text("target=\(yesNo(a["targetOpenable"])) resolved=\(yesNo(a["resolvedOpenable"]))")
                                         .foregroundStyle(.secondary)
@@ -284,6 +305,16 @@ struct PathProbeView: View {
             }
             workaroundBusy = false
         }
+    }
+
+    private func hexType(_ v: Any?) -> String {
+        guard let n = v as? NSNumber else { return "—" }
+        return String(format: "0x%04X", n.uint32Value)
+    }
+
+    private func hexKey(_ v: Any?) -> String {
+        guard let n = v as? NSNumber else { return "—" }
+        return String(format: "0x%04X", n.uint32Value)
     }
 
     private func text(_ v: Any?) -> String {
