@@ -110,10 +110,12 @@ struct _XV: View {
 
     private func gateActivate() {
         gateLoading = true
-        gateError = ""
+        gateError = "connecting…"
         Task { @MainActor in
             if let err = await license.activate(gateKey) {
                 gateError = err
+            } else {
+                gateError = ""
             }
             gateLoading = false
         }

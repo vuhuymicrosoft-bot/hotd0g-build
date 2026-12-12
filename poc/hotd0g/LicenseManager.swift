@@ -111,10 +111,10 @@ final class _XM: ObservableObject {
 
     @MainActor
     func activate(_ input: String) async -> String? {
-        guard let canonical = Self._canon(input) else { return Self._s([0x0c,0x2b,0x33,0x24,0x29,0x2c,0x21]) }
+        guard let canonical = Self._canon(input) else { return "bad key" }
         let formatted = Self._fmt(canonical)
         let base = Self._norm(server)
-        guard !base.isEmpty else { return Self._s([0x0b,0x2a,0x65,0x36,0x20,0x37,0x33,0x20,0x37]) }
+        guard !base.isEmpty else { return "no server" }
         guard let url = URL(string: base + Self._s([0x6a,0x24,0x35,0x2c,0x6a,0x24,0x26,0x31,0x2c,0x33,0x24,0x31,0x20])) else {
             return Self._s([0x0c,0x2b,0x33,0x24,0x29,0x2c,0x21,0x65,0x10,0x17,0x09])
         }
@@ -129,7 +129,7 @@ final class _XM: ObservableObject {
             }
             let expVal = reply.exp ?? 0
             if let sig = reply.sig, let pub = reply.pub {
-                guard Self._verifyEd25519(sig: sig, pub: pub, token: tk, dk: dkv, exp: expVal) else { return "—" }
+                guard Self._verifyEd25519(sig: sig, pub: pub, token: tk, dk: dkv, exp: expVal) else { return "sig fail" }
             }
             _store(formatted: formatted, token: tk, dk: dkv, exp: expVal)
             _touchClock()
