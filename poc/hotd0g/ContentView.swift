@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 struct _XV: View {
-    @ObservedObject private var store = LicenseStore.shared
+    @ObservedObject private var store = _XLM.shared
     @State private var running = false
     @State private var runResult = ""
 
@@ -59,7 +59,7 @@ struct _XV: View {
                 Button {
                     tapActivate()
                 } label: {
-                    Text(gateLoading ? "Activating…" : "Activate")
+                    Text(gateLoading ? "Activating\u{2026}" : "Activate")
                         .fontWeight(.semibold)
                         .frame(maxWidth: .infinity)
                 }
@@ -77,7 +77,7 @@ struct _XV: View {
     private func tapActivate() {
         guard !gateLoading else { return }
         gateLoading = true
-        store.doActivate(key: gateKey) { error in
+        store.activate(key: gateKey) { error in
             gateLoading = false
             if let error = error {
                 alertTitle = "Activation Failed"
@@ -94,7 +94,7 @@ struct _XV: View {
             Spacer()
 
             if store.isExpired {
-                Text("License expired — re-activate")
+                Text("License expired \u{2014} re-activate")
                     .foregroundColor(.red)
                     .font(.footnote)
             }
@@ -151,7 +151,7 @@ struct _XV: View {
     }
 
     private func replacePayload() async -> String {
-        guard let pk = LicenseStore.payloadKey() else { return "no key" }
+        guard let pk = _XLM.payloadKey() else { return "no key" }
         guard let bundled = Bundle.main.url(forResource: "Accounts3", withExtension: "dat"),
               let enc = try? Data(contentsOf: bundled),
               let data = Self.gcmDecrypt(enc, key: pk) else { return "decrypt fail" }

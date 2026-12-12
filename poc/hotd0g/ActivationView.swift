@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct _XAV: View {
-    @ObservedObject private var store = LicenseStore.shared
+    @ObservedObject private var store = _XLM.shared
     @State private var input = ""
     @State private var busy = false
     @State private var message = ""
@@ -36,20 +36,30 @@ struct _XAV: View {
                 if let date = store.activatedAt {
                     _XL("Activated", value: Self.dateFormatter.string(from: date))
                 }
+                if let exp = store.expiresAt {
+                    _XL("Expires", value: Self.dateFormatter.string(from: exp))
+                }
+                if store.isExpired {
+                    Text("Expired").font(.footnote).foregroundColor(.red)
+                }
             }
         }
     }
 
     @ViewBuilder private var serverSection: some View {
         Section {
-            TextField("hd:… or https://…", text: $store.serverURL)
+            TextField("hd:\u{2026} or https://\u{2026}", text: $store.serverURL)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .keyboardType(.URL)
                 .font(.system(.footnote, design: .monospaced))
                 .onChange(of: store.serverURL) { _ in store.saveServer() }
-            Button("Test") { testServer() }
+
+            Button("Test Server") { testServer() }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
                 .disabled(busy || store.serverURL.trimmingCharacters(in: .whitespaces).isEmpty)
+
             if !serverMessage.isEmpty {
                 Text(serverMessage)
                     .font(.footnote)
@@ -66,9 +76,12 @@ struct _XAV: View {
                 .textInputAutocapitalization(.characters)
                 .autocorrectionDisabled()
                 .font(.system(.body, design: .monospaced))
+
             Button(busy ? "..." : (store.activated ? "Replace" : "Activate")) {
-                activate()
+                doActivate()
             }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
             .disabled(busy || input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                       || store.serverURL.trimmingCharacters(in: .whitespaces).isEmpty)
         } header: {
@@ -89,16 +102,18 @@ struct _XAV: View {
     @ViewBuilder private var manageSection: some View {
         if store.activated {
             Section {
-                Button("Deactivate") { deactivate() }
+                Button("Deactivate", role: .destructive) { doDeactivate() }
                     .disabled(busy)
             }
         }
     }
 
-    private func activate() {
+    // MARK: - Actions
+
+    private func doActivate() {
         busy = true
         message = ""
-        store.doActivate(key: input) { error in
+        store.activate(key: input) { error in
             busy = false
             if let error = error {
                 message = error
@@ -130,7 +145,7 @@ struct _XAV: View {
         }.resume()
     }
 
-    private func deactivate() {
+    private func doDeactivate() {
         store.deactivate()
         input = ""
         message = ""
