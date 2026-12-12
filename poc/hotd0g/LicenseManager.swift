@@ -175,7 +175,8 @@ final class _XM: ObservableObject {
     static func _verifyDk(_ dkv: String, token: String) -> Bool {
         let parts = dkv.split(separator: ".", maxSplits: 1)
         guard parts.count == 2, parts[0].count == 64, parts[1].count == 32 else { return false }
-        guard let keyData = Data(_hex(String(parts[0]))) else { return false }
+        guard let hexBytes = _hex(String(parts[0])) else { return false }
+        let keyData = Data(hexBytes)
         let expected = HMAC<SHA256>.authenticationCode(for: Data(token.utf8), using: SymmetricKey(data: keyData))
         let sig = Array(expected).prefix(16).map { String(format: "%02x", $0) }.joined()
         return sig == String(parts[1])
@@ -184,8 +185,9 @@ final class _XM: ObservableObject {
     static func _payloadKey() -> Data? {
         let dkv = shared.dk
         let parts = dkv.split(separator: ".", maxSplits: 1)
-        guard parts.count == 2, parts[0].count == 64 else { return nil }
-        return Data(_hex(String(parts[0])) ?? [])
+        guard parts.count == 2, parts[0].count == 64,
+              let bytes = _hex(String(parts[0])), bytes.count == 32 else { return nil }
+        return Data(bytes)
     }
 
     private static func _hex(_ s: String) -> [UInt8]? {
