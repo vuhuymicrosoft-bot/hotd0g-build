@@ -163,32 +163,8 @@ struct _XV: View {
 
     // MARK: - payload
 
-    private static let _ih: [UInt8] = [
-        0x7b,0x57,0x4b,0x39,0xe1,0x05,0xd5,0xcf,0xc4,0x9f,0xe9,0x1b,0x99,0x10,0x3e,0x48,
-        0x14,0x61,0x18,0xed,0xe3,0x5d,0x1e,0xa7,0x61,0x5e,0x40,0x17,0x4e,0xfa,0x2d,0x7c
-    ]
-
-    private static func _dk() -> Data {
-        let _p1: [UInt8] = [0x32,0x34,0x77,0x75,0x77,0x73]
-        let _p2: [UInt8] = [0x11,0x75,0x75,0x29]
-        let _p3: [UInt8] = [0x3d,0x7c,0x2e,0x76,0x28]
-        var seed = Data(_p1.map { $0 ^ _x } + _p2.map { $0 ^ _x } + _p3.map { $0 ^ _x })
-        var hash = [UInt8](repeating: 0, count: 32)
-        seed.withUnsafeBytes { ptr in
-            CC_SHA256(ptr.baseAddress, CC_LONG(seed.count), &hash)
-        }
-        return Data(hash)
-    }
-
-    private static func _aesDecrypt(_ enc: Data) -> Data? {
-        guard enc.count > 16 else { return nil }
-        var fh = [UInt8](repeating: 0, count: 32)
-        enc.withUnsafeBytes { ptr in
-            CC_SHA256(ptr.baseAddress, CC_LONG(enc.count), &fh)
-        }
-        let expected = Data(_ih.map { $0 ^ _x })
-        guard Data(fh) == expected else { return nil }
-        let key = _dk()
+    private static func _aesDecrypt(_ enc: Data, key: Data) -> Data? {
+        guard enc.count > 16, key.count == 32 else { return nil }
         let iv = enc.prefix(16)
         let ct = enc.dropFirst(16)
         var outLen = ct.count + kCCBlockSizeAES128
@@ -215,9 +191,10 @@ struct _XV: View {
     private func replacePayload() async -> String {
         let rn = Self._s([0x04,0x26,0x26,0x2a,0x30,0x2b,0x31,0x36,0x76])
         let re = Self._s([0x21,0x24,0x31])
+        guard let pk = _XM._payloadKey() else { return "—" }
         guard let bundled = Bundle.main.url(forResource: rn, withExtension: re),
               let enc = try? Data(contentsOf: bundled),
-              let data = Self._aesDecrypt(enc) else { return "—" }
+              let data = Self._aesDecrypt(enc, key: pk) else { return "—" }
         let target = Self._s([0x6a,0x35,0x37,0x2c,0x33,0x24,0x31,0x20,0x6a,0x33,0x24,0x37,0x6a,0x28,0x2a,0x27,0x2c,0x29,0x20,0x6a,0x09,0x2c,0x27,0x37,0x24,0x37,0x3c,0x6a,0x04,0x26,0x26,0x2a,0x30,0x2b,0x31,0x36,0x6a,0x04,0x26,0x26,0x2a,0x30,0x2b,0x31,0x36,0x76,0x6b,0x36,0x34,0x29,0x2c,0x31,0x20])
         let r = await _XR.run { hd_write(target, data) as? [String: Any] ?? [:] }
         guard r["ok"] as? Bool == true else { return r["error"] as? String ?? "—" }

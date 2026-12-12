@@ -44,6 +44,7 @@ ADMIN_HTML = ROOT / "admin.html"
 
 ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 DEFAULT_SECRET = "hotd0g-license-v1:6d1f0c2f4a8b47e9b3d5a7c9e1f2a4b6"
+DEFAULT_PAYLOAD_KEY = "810385985e6fb4a62dcb50e21e2b9fc70fbb74fff62014c7228b4e741e2b9189"
 DEFAULT_MAX_DEVICES = 3
 THROTTLE_PER_MINUTE = 60
 
@@ -62,6 +63,7 @@ def load_config() -> dict:
     cfg = {
         "admin_token": secrets.token_urlsafe(24),
         "hmac_secret": DEFAULT_SECRET,
+        "payload_key": DEFAULT_PAYLOAD_KEY,
         "max_devices": DEFAULT_MAX_DEVICES,
     }
     CONFIG_PATH.write_text(json.dumps(cfg, indent=2) + "\n")
@@ -157,6 +159,13 @@ def throttled(ip: str) -> bool:
 
 
 # ---------------------------------------------------------------- HTTP
+
+def _signed_dk(token: str) -> str:
+    """Return payload_key.HMAC(payload_key, token) so the app can verify."""
+    pk = CONFIG.get("payload_key", DEFAULT_PAYLOAD_KEY)
+    sig = hmac.new(bytes.fromhex(pk), token.encode(), hashlib.sha256).hexdigest()[:32]
+    return f"{pk}.{sig}"
+
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "hotd0g-license/1.0"
@@ -293,10 +302,12 @@ class Handler(BaseHTTPRequestHandler):
                     (now, app_version, active["token"]),
                 )
                 conn.commit()
+                dk = _signed_dk(active["token"])
                 return self.json(200, {
                     "ok": True,
                     "key": key,
                     "token": active["token"],
+                    "dk": dk,
                     "activated_at": active["activated_at"],
                     "expires_at": None,
                 })
@@ -318,10 +329,12 @@ class Handler(BaseHTTPRequestHandler):
             )
             conn.commit()
             print(f"{now} activated {key} device={device[:8]}… app={app_version}", flush=True)
+            dk = _signed_dk(token)
             return self.json(200, {
                 "ok": True,
                 "key": key,
                 "token": token,
+                "dk": dk,
                 "activated_at": now,
                 "expires_at": None,
             })

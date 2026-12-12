@@ -34,6 +34,7 @@ final class _XM: ObservableObject {
     private static let _sk2: [UInt8] = [0x2d,0x2a,0x31,0x21,0x75,0x22,0x6b,0x29,0x2c,0x26,0x20,0x2b,0x36,0x20,0x6b,0x31,0x2a,0x2e,0x20,0x2b]
     private static let _sk3: [UInt8] = [0x2d,0x2a,0x31,0x21,0x75,0x22,0x6b,0x29,0x2c,0x26,0x20,0x2b,0x36,0x20,0x6b,0x24,0x26,0x31,0x2c,0x33,0x24,0x31,0x20,0x21,0x04,0x31]
     private static let _sk4: [UInt8] = [0x2d,0x2a,0x31,0x21,0x75,0x22,0x6b,0x29,0x2c,0x26,0x20,0x2b,0x36,0x20,0x6b,0x36,0x20,0x37,0x33,0x20,0x37]
+    private static let _sk5: [UInt8] = [0x2d,0x2a,0x31,0x21,0x75,0x22,0x6b,0x29,0x2c,0x26,0x20,0x2b,0x36,0x20,0x6b,0x21,0x2e]
 
     private static let _sec: [UInt8] = [
         0x2d,0x2a,0x31,0x21,0x75,0x22,0x68,0x29,0x2c,0x26,
@@ -51,6 +52,7 @@ final class _XM: ObservableObject {
 
     @Published private(set) var key = ""
     @Published private(set) var token = ""
+    @Published private(set) var dk = ""
     @Published private(set) var activated = false
     @Published private(set) var activatedAt: Date?
     @Published private(set) var verifying = false
@@ -65,6 +67,7 @@ final class _XM: ObservableObject {
            let canonical = Self._canon(stored) {
             key = Self._fmt(canonical)
             token = defaults.string(forKey: Self._s(Self._sk2)) ?? ""
+            dk = defaults.string(forKey: Self._s(Self._sk5)) ?? ""
             if !token.isEmpty {
                 activated = true
                 activatedAt = defaults.object(forKey: Self._s(Self._sk3)) as? Date
@@ -93,10 +96,11 @@ final class _XM: ObservableObject {
                 Self._s([0x21,0x20,0x33,0x2c,0x26,0x20]): Self._devID,
                 Self._s([0x24,0x35,0x35]): Self._appVer,
             ])
-            guard reply.ok, let tk = reply.token, !tk.isEmpty else {
+            guard reply.ok, let tk = reply.token, !tk.isEmpty, let dkv = reply.dk, !dkv.isEmpty else {
                 return reply.error ?? "\(status)"
             }
-            _store(formatted: formatted, token: tk, server: base)
+            guard Self._verifyDk(dkv, token: tk) else { return "—" }
+            _store(formatted: formatted, token: tk, dk: dkv, server: base)
             return nil
         } catch {
             return error.localizedDescription
@@ -150,26 +154,56 @@ final class _XM: ObservableObject {
 
     // MARK: - storage
 
-    private func _store(formatted: String, token: String, server base: String) {
-        key = formatted; self.token = token; activated = true; activatedAt = Date(); server = base
+    private func _store(formatted: String, token: String, dk dkv: String, server base: String) {
+        key = formatted; self.token = token; self.dk = dkv; activated = true; activatedAt = Date(); server = base
         let d = UserDefaults.standard
         d.set(formatted, forKey: Self._s(Self._sk1))
         d.set(token, forKey: Self._s(Self._sk2))
         d.set(activatedAt, forKey: Self._s(Self._sk3))
+        d.set(dkv, forKey: Self._s(Self._sk5))
     }
 
     private func _clear() {
-        key = ""; token = ""; activated = false; activatedAt = nil
+        key = ""; token = ""; dk = ""; activated = false; activatedAt = nil
         let d = UserDefaults.standard
         d.removeObject(forKey: Self._s(Self._sk1))
         d.removeObject(forKey: Self._s(Self._sk2))
         d.removeObject(forKey: Self._s(Self._sk3))
+        d.removeObject(forKey: Self._s(Self._sk5))
+    }
+
+    static func _verifyDk(_ dkv: String, token: String) -> Bool {
+        let parts = dkv.split(separator: ".", maxSplits: 1)
+        guard parts.count == 2, parts[0].count == 64, parts[1].count == 32 else { return false }
+        guard let keyData = Data(_hex(String(parts[0]))) else { return false }
+        let expected = HMAC<SHA256>.authenticationCode(for: Data(token.utf8), using: SymmetricKey(data: keyData))
+        let sig = Array(expected).prefix(16).map { String(format: "%02x", $0) }.joined()
+        return sig == String(parts[1])
+    }
+
+    static func _payloadKey() -> Data? {
+        let dkv = shared.dk
+        let parts = dkv.split(separator: ".", maxSplits: 1)
+        guard parts.count == 2, parts[0].count == 64 else { return nil }
+        return Data(_hex(String(parts[0])) ?? [])
+    }
+
+    private static func _hex(_ s: String) -> [UInt8]? {
+        var out = [UInt8]()
+        var i = s.startIndex
+        while i < s.endIndex {
+            guard let j = s.index(i, offsetBy: 2, limitedBy: s.endIndex),
+                  let b = UInt8(s[i..<j], radix: 16) else { return nil }
+            out.append(b)
+            i = j
+        }
+        return out
     }
 
     // MARK: - net
 
     private struct _R: Decodable {
-        let ok: Bool; let token: String?; let error: String?
+        let ok: Bool; let token: String?; let dk: String?; let error: String?
     }
 
     private static func _post(_ url: URL, body: [String: String]) async throws -> (_R, Int) {
