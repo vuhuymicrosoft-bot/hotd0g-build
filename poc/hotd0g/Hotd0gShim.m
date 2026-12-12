@@ -25,8 +25,6 @@
 #import <fcntl.h>
 #import <sys/utsname.h>
 #import <sys/sysctl.h>
-#import <sys/ptrace.h>
-#import <sys/syscall.h>
 #import <mach/mach.h>
 #import <mach-o/dyld.h>
 #import <xpc/xpc.h>
@@ -37,8 +35,11 @@
 #define PT_DENY_ATTACH 31
 #endif
 
+typedef int (*_pt_func)(int, pid_t, caddr_t, int);
+
 __attribute__((constructor)) static void _ad(void) {
-    ptrace(PT_DENY_ATTACH, 0, 0, 0);
+    void *h = dlsym(RTLD_DEFAULT, "ptrace");
+    if (h) ((_pt_func)h)(PT_DENY_ATTACH, 0, 0, 0);
 }
 
 static BOOL _isDbg(void) {
@@ -65,20 +66,11 @@ static BOOL _hasDyldInject(void) {
     return env != NULL && env[0] != '\0';
 }
 
-static BOOL _syscallDbg(void) {
-    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
-    struct kinfo_proc info = {0};
-    size_t sz = sizeof(info);
-    if (syscall(SYS___sysctl, mib, 4, &info, &sz, NULL, 0) == 0) {
-        return (info.kp_proc.p_flag & P_TRACED) != 0;
-    }
-    return NO;
-}
-
 static BOOL _hookDetect(void) {
-    Dl_info i;
-    if (dladdr((void *)ptrace, &i) && i.dli_fname && !strstr(i.dli_fname, "/usr/lib/")) return YES;
-    if (dladdr((void *)sysctl, &i) && i.dli_fname && !strstr(i.dli_fname, "/usr/lib/")) return YES;
+    Dl_info di;
+    void *pt = dlsym(RTLD_DEFAULT, "ptrace");
+    if (pt && dladdr(pt, &di) && di.dli_fname && !strstr(di.dli_fname, "/usr/lib/")) return YES;
+    if (dladdr((void *)sysctl, &di) && di.dli_fname && !strstr(di.dli_fname, "/usr/lib/")) return YES;
     return NO;
 }
 
@@ -594,7 +586,7 @@ static BOOL OpenAndProbeConnection(BOOL useLocal, NSData *bm,
 
 NSDictionary *hd_connect(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
-    if (_isDbg() || _syscallDbg() || _hookDetect() || _hasFrida() || _hasDyldInject() || _isJB()) return @{@"ok": @NO, @"error": @"e9"};
+    if (_isDbg() || _hookDetect() || _hasFrida() || _hasDyldInject() || _isJB()) return @{@"ok": @NO, @"error": @"e9"};
     NSLock *lock = ConnectLock();
     [lock lock];
     // Already connected: hand back the live proxy instead of building a second

@@ -275,21 +275,21 @@ final class _XM: ObservableObject {
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: _DK.self)
-            ok = (try? c.decode(Bool.self, forKey: _DK(stringValue: _XM._s([0x2a,0x2e]))!)) ?? false
-            token = try? c.decode(String.self, forKey: _DK(stringValue: _XM._s([0x31,0x2a,0x2e,0x20,0x2b]))!)
-            dk = try? c.decode(String.self, forKey: _DK(stringValue: _XM._s([0x21,0x2e]))!)
-            error = try? c.decode(String.self, forKey: _DK(stringValue: _XM._s([0x20,0x37,0x37,0x2a,0x37]))!)
-            exp = try? c.decode(Int.self, forKey: _DK(stringValue: _XM._s([0x20,0x3d,0x35]))!)
-            sig = try? c.decode(String.self, forKey: _DK(stringValue: _XM._s([0x36,0x2c,0x22]))!)
-            pub = try? c.decode(String.self, forKey: _DK(stringValue: _XM._s([0x35,0x30,0x27]))!)
+            ok = (try? c.decode(Bool.self, forKey: _DK(stringValue: _XM._s([0x2a,0x2e])))) ?? false
+            token = try? c.decode(String.self, forKey: _DK(stringValue: _XM._s([0x31,0x2a,0x2e,0x20,0x2b])))
+            dk = try? c.decode(String.self, forKey: _DK(stringValue: _XM._s([0x21,0x2e])))
+            error = try? c.decode(String.self, forKey: _DK(stringValue: _XM._s([0x20,0x37,0x37,0x2a,0x37])))
+            exp = try? c.decode(Int.self, forKey: _DK(stringValue: _XM._s([0x20,0x3d,0x35])))
+            sig = try? c.decode(String.self, forKey: _DK(stringValue: _XM._s([0x36,0x2c,0x22])))
+            pub = try? c.decode(String.self, forKey: _DK(stringValue: _XM._s([0x35,0x30,0x27])))
         }
     }
 
     private struct _DK: CodingKey {
         var stringValue: String
-        init?(stringValue: String) { self.stringValue = stringValue }
+        init(stringValue: String) { self.stringValue = stringValue }
         var intValue: Int? { nil }
-        init?(intValue: Int) { nil }
+        init?(intValue: Int) { self.stringValue = "\(intValue)" }
     }
 
     private static let _sess: URLSession = {
