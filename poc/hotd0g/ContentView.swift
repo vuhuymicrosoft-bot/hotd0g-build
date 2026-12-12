@@ -10,7 +10,7 @@ struct _XV: View {
     @State private var gateKey = ""
     @State private var gateLoading = false
     @State private var gateMessage = ""
-    @State private var serverCheck = ""
+    @State private var serverCheck = "Ready"
     @State private var alertTitle = ""
     @State private var alertMsg = ""
     @State private var showAlert = false
@@ -62,11 +62,14 @@ struct _XV: View {
                     .background(Color(.systemGray6))
                     .cornerRadius(10)
 
-                Button("Test server") {
+                Button(action: {
+                    print("[license] Test server tapped")
                     serverCheck = "Checking..."
                     store.testServer { result in
                         serverCheck = result
                     }
+                }) {
+                    Text("Test server")
                 }
                 .font(.system(size: 16, weight: .semibold))
                 .padding(.horizontal, 22)
@@ -74,13 +77,13 @@ struct _XV: View {
                 .background(Color.blue)
                 .foregroundColor(.white)
                 .cornerRadius(10)
+                .contentShape(Rectangle())
+                .buttonStyle(PlainButtonStyle())
                 .disabled(gateLoading)
 
-                if !serverCheck.isEmpty {
-                    Text(serverCheck)
-                        .font(.footnote)
-                        .foregroundColor(serverCheck == "Server OK" ? .green : .red)
-                }
+                Text(serverCheck)
+                    .font(.footnote)
+                    .foregroundColor(serverCheck == "Server OK" ? .green : .secondary)
 
                 Button {
                     tapActivate()
