@@ -375,8 +375,11 @@ struct FileBrowserView: View {
                 case .newFolder:
                     return hd_mkdir(dest) as? [String: Any] ?? [:]
                 case .newFile:
-                    // hd_write grants the parent, so an empty write is the whole
-                    // creation path: O_WRONLY|O_CREAT|O_TRUNC.
+                    // hd_write truncates, so refuse here instead of silently
+                    // emptying a file the user meant to create fresh.
+                    if (hd_status(dest)["exists"] as? Bool) == true {
+                        return ["ok": false, "error": "\(name) already exists"]
+                    }
                     return hd_write(dest, Data()) as? [String: Any] ?? [:]
                 }
             }
@@ -412,6 +415,7 @@ struct FileBrowserView: View {
     /// Copy files picked in the document picker into the directory being browsed.
     /// The read happens on the shim queue with the security scope held, so a large
     /// file does not block the UI and the scope stays valid for the whole copy.
+    /// An existing entry with the same name is replaced: hd_write truncates.
     @MainActor
     private func importFiles(_ result: Result<[URL], Error>) {
         guard !busy else { return }
@@ -432,8 +436,8 @@ struct FileBrowserView: View {
                             return ["ok": false,
                                     "error": "cannot read \(url.lastPathComponent) from Files"]
                         }
-                        let dest = uniqueDestination(directory: directory,
-                                                     name: url.lastPathComponent)
+                        let dest = (directory as NSString)
+                            .appendingPathComponent(url.lastPathComponent)
                         return hd_write(dest, data) as? [String: Any] ?? [:]
                     }
                     if outcome["ok"] as? Bool != true {
@@ -448,22 +452,6 @@ struct FileBrowserView: View {
                 }
             }
         }
-    }
-}
-
-/// `name` already taken in `directory` → "name 2.ext", "name 3.ext", … The exists
-/// check runs on the shim queue, where the directory's grant is already held.
-private func uniqueDestination(directory: String, name: String) -> String {
-    var candidate = (directory as NSString).appendingPathComponent(name)
-    if !(hd_status(candidate)["exists"] as? Bool ?? false) { return candidate }
-    let base = (name as NSString).deletingPathExtension
-    let ext = (name as NSString).pathExtension
-    var n = 2
-    while true {
-        let alt = ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)"
-        candidate = (directory as NSString).appendingPathComponent(alt)
-        if !(hd_status(candidate)["exists"] as? Bool ?? false) { return candidate }
-        n += 1
     }
 }
 
