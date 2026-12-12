@@ -1528,6 +1528,30 @@ static NSArray<NSString *> *RunningDaemonNames(void) {
     return hits;
 }
 
+/// proc_listallpids is denied to the app sandbox (raw=0/errno=1 on 27.x), but
+/// proc_name(pid) is still answered for same-user processes on many builds. Scan a
+/// pid range so the diagnostics can say whether siriactionsd is actually running
+/// instead of "proc enumeration unavailable".
+static NSString *ScanDaemonPids(void) {
+    static HDProcNameFn nameFn;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ nameFn = (HDProcNameFn)dlsym(RTLD_DEFAULT, "proc_name"); });
+    if (!nameFn) return @"proc_name unavailable";
+    int named = 0;
+    NSMutableArray<NSString *> *hits = [NSMutableArray array];
+    for (pid_t p = 1; p < 4096; p++) {
+        char buf[64] = {0};
+        if (nameFn(p, buf, sizeof(buf)) <= 0) continue;
+        named++;
+        NSString *s = [NSString stringWithUTF8String:buf];
+        if (s && ([s containsString:@"siri"] || [s containsString:@"hortcut"] ||
+                  [s containsString:@"Shortcuts"]))
+            [hits addObject:[NSString stringWithFormat:@"%d:%@", p, s]];
+    }
+    return [NSString stringWithFormat:@"named=%d hits=%@", named,
+            hits.count ? [hits componentsJoinedByString:@","] : @"none"];
+}
+
 /// Entitlements of our own process. If application-identifier is missing, the app was
 /// installed with an ad-hoc signature and the daemon's audit-token check will reject it.
 typedef void *(*HDSecTaskCreateSelfFn)(CFAllocatorRef);
@@ -1688,6 +1712,7 @@ NSDictionary *hd_diag(void) {
         [lines addObject:[NSString stringWithFormat:@"processes: libproc unavailable (raw=%d errno=%d)",
                           gProcRaw, gProcErrno]];
     }
+    [lines addObject:[NSString stringWithFormat:@"pid scan: %@", ScanDaemonPids()]];
 
     // Signature of this app, as the daemon's audit token sees it.
     for (NSString *key in @[@"application-identifier", @"com.apple.developer.team-identifier",
