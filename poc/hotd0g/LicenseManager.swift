@@ -21,6 +21,13 @@ final class _XLM: ObservableObject {
     private static let signingPublicKeyHex =
         "cb1aaec0d385fcc0d2ce088423cc52d231a572188782dade7f6b38bd67135145"
 
+#if LICENSE_GATE_DISABLED
+    // Debug-only fallback for the bundled test payload. Release builds do not
+    // compile this key and always require an activated license.
+    private static let debugPayloadKeyHex =
+        "810385985e6fb4a62dcb50e21e2b9fc70fbb74fff62014c7228b4e741e2b9189"
+#endif
+
     var isExpired: Bool {
         guard activated, let exp = expiresAt else { return false }
         return Date() > exp
@@ -155,7 +162,11 @@ final class _XLM: ObservableObject {
     // MARK: - Payload key
 
     static func payloadKey() -> Data? {
+        #if LICENSE_GATE_DISABLED
+        let hex = shared.dk.isEmpty ? debugPayloadKeyHex : shared.dk
+        #else
         let hex = shared.dk
+        #endif
         guard hex.count == 64 else { return nil }
         var out = [UInt8]()
         var i = hex.startIndex
@@ -174,7 +185,7 @@ final class _XLM: ObservableObject {
     private func verifySig(message: String, sigBase64: String, pubHex: String) -> String? {
         guard let msgData = message.data(using: .utf8) else { return "sig: bad message" }
         guard let sigData = Data(base64Encoded: sigBase64) else { return "sig: bad base64" }
-        let pubBytes = hexToBytes(pubHex)
+        let pubBytes = Self.hexToBytes(pubHex)
         guard pubBytes.count == 32 else { return "sig: bad pubkey (\(pubBytes.count))" }
         do {
             let pubKey = try Curve25519.Signing.PublicKey(rawRepresentation: Data(pubBytes))
@@ -185,7 +196,7 @@ final class _XLM: ObservableObject {
         }
     }
 
-    private func hexToBytes(_ hex: String) -> [UInt8] {
+    private static func hexToBytes(_ hex: String) -> [UInt8] {
         var out = [UInt8]()
         var i = hex.startIndex
         while i < hex.endIndex {
