@@ -33,6 +33,8 @@
 #import <fcntl.h>
 #import <sys/utsname.h>
 #import <sys/sysctl.h>
+#import <mach/mach.h>
+#import <xpc/xpc.h>
 
 extern int64_t sandbox_extension_consume(const char *token);
 extern int sandbox_extension_release(int64_t handle);
@@ -71,6 +73,30 @@ extern int sandbox_extension_release(int64_t handle);
 static void (^gLog)(NSString *) = nil;
 static id gConn = nil;
 static id<HDVoiceShortcuts> gProxy = nil;
+/// True once the daemon has answered anything (the harness control or any resolve).
+/// Before that the channel is unproven: hd_connect reports failure but keeps it, so
+/// the one interesting call can still be attempted instead of only re-timing out.
+static BOOL gConnReady = NO;
+
+/// Last connection-level events, in order. "no reply" alone cannot distinguish a
+/// refused mach lookup from a daemon that got the message and said nothing, so the
+/// interruption/invalidation/error handlers record what actually happened.
+static NSMutableArray<NSString *> *gConnEvents = nil;
+static NSObject *ConnEventsLock(void) {
+    static NSObject *o;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ o = [NSObject new]; });
+    return o;
+}
+static void ConnEvent(NSString *s) {
+    @synchronized (ConnEventsLock()) {
+        if (!gConnEvents) gConnEvents = [NSMutableArray array];
+        NSString *line = [NSString stringWithFormat:@"+%.1fs %@",
+                          [NSDate timeIntervalSinceReferenceDate], s];
+        [gConnEvents addObject:line];
+        if (gConnEvents.count > 12) [gConnEvents removeObjectAtIndex:0];
+    }
+}
 
 void hd_set_logger(void (^log)(NSString *line)) { gLog = [log copy]; }
 
@@ -310,9 +336,17 @@ NSDictionary *hd_connect(void) {
     // connects previously released gConn underneath an in-flight proxy and trapped.
     if (gProxy && gConn) {
         [lock unlock];
-        L(@"hd_connect: reusing the live connection");
-        return @{ @"ok": @YES, @"protocolReal": @(NSProtocolFromString(@"VCVoiceShortcutManagerXPCInterface") != nil),
-                  @"control": @"reused", @"shortcutCount": @(-1) };
+        if (gConnReady) {
+            L(@"hd_connect: reusing the live connection");
+            return @{ @"ok": @YES, @"protocolReal": @(NSProtocolFromString(@"VCVoiceShortcutManagerXPCInterface") != nil),
+                      @"control": @"reused", @"shortcutCount": @(-1) };
+        }
+        // The harness control never answered, but the channel may still carry the
+        // one call that matters. Keep it and let the caller try resolveBookmarkData
+        // directly instead of rebuilding and paying the timeout again.
+        return @{ @"ok": @NO, @"protocolReal": @(NSProtocolFromString(@"VCVoiceShortcutManagerXPCInterface") != nil),
+                  @"control": @"unanswered (connection kept for direct calls)",
+                  @"error": @"harness control did not reply" };
     }
     LoadFrameworks();
 
@@ -333,12 +367,15 @@ NSDictionary *hd_connect(void) {
     L(real ? @"interface built from REAL VCVoiceShortcutManagerXPCInterface"
            : @"WARNING: real protocol absent, using local declaration");
     [gConn setRemoteObjectInterface:iface];
-    [gConn setInterruptionHandler:^{ L(@"!! INTERRUPTED"); }];
-    [gConn setInvalidationHandler:^{ L(@"!! INVALIDATED"); }];
+    [gConn setInterruptionHandler:^{ ConnEvent(@"connection INTERRUPTED"); L(@"!! INTERRUPTED"); }];
+    [gConn setInvalidationHandler:^{ ConnEvent(@"connection INVALIDATED"); L(@"!! INVALIDATED"); }];
     [gConn resume];
+    ConnEvent(@"connection resumed");
     L(@"xpc_connect com.apple.siri.VoiceShortcuts.xpc -> resumed");
 
     gProxy = [gConn remoteObjectProxyWithErrorHandler:^(NSError *e) {
+        ConnEvent([NSString stringWithFormat:@"proxy error %@ %ld %@", e.domain, (long)e.code,
+                   e.localizedDescription ?: @""]);
         L(@"proxy error: %@ %ld %@", e.domain, (long)e.code, e.localizedDescription);
     }];
 
@@ -351,15 +388,20 @@ NSDictionary *hd_connect(void) {
         if (error) cerr = [NSString stringWithFormat:@"%@ %ld", error.domain, (long)error.code];
         dispatch_semaphore_signal(sem);
     }];
-    BOOL timedOut = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC)) != 0;
+    BOOL timedOut = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) != 0;
     if (timedOut) {
-        L(@"CONTROL getVoiceShortcuts -> NO REPLY within 8s");
+        ConnEvent(@"control getVoiceShortcuts: NO REPLY within 15s; keeping connection");
+        L(@"CONTROL getVoiceShortcuts -> NO REPLY within 15s (connection kept)");
+        gConnReady = NO;
         [lock unlock];
         return @{ @"ok": @NO, @"protocolReal": @(real != nil),
-                  @"control": @"no reply within 8s",
+                  @"control": @"no reply within 15s",
                   @"error": @"harness control did not reply" };
     }
     L(@"CONTROL getVoiceShortcuts -> count=%@ error=%@", count ?: @"nil", cerr ?: @"none");
+    ConnEvent([NSString stringWithFormat:@"control replied count=%@ error=%@",
+               count ?: @"nil", cerr ?: @"none"]);
+    gConnReady = YES;
     [lock unlock];
     return @{ @"ok": @YES, @"protocolReal": @(real != nil),
               @"control": count ? [NSString stringWithFormat:@"%@ shortcuts", count] : (cerr ?: @"replied"),
@@ -369,7 +411,9 @@ NSDictionary *hd_connect(void) {
 NSDictionary *hd_grant(NSString *path) {
     if (!gProxy) {
         NSDictionary *c = hd_connect();
-        if (![c[@"ok"] boolValue])
+        // hd_connect can report a failed harness control while still holding a live
+        // channel; the resolve call below is the real test, so only bail with no proxy.
+        if (!gProxy)
             return @{ @"ok": @NO, @"stage": @"connect", @"tokenClass": @"none",
                       @"tokenBytes": @0, @"handle": @(-1),
                       @"error": c[@"error"] ?: @"connect failed" };
@@ -519,8 +563,15 @@ static BOOL ResolveOnceTimeoutOnProxy(id proxy, NSData *bm, NSString **outURL, N
     }];
     if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW,
             (int64_t)(timeout * NSEC_PER_SEC))) != 0) {
+        if (proxy == gProxy) ConnEvent([NSString stringWithFormat:@"resolve NO REPLY within %.1fs", timeout]);
         if (outErr) *outErr = [NSString stringWithFormat:@"no reply within %.2fs", timeout];
         return NO;
+    }
+    // Any reply at all proves the channel works, even if the harness control did not
+    // (a selector missing from this OS build is not a dead connection).
+    if (proxy == gProxy && gConn && !gConnReady) {
+        gConnReady = YES;
+        ConnEvent(@"daemon replied to resolveBookmarkData (channel live)");
     }
     if (outURL) *outURL = url;
     if (outScope) *outScope = scope;
@@ -1354,6 +1405,32 @@ NSDictionary *hd_photos_grant(NSString *path) {
 
 #pragma mark - diagnostics
 
+extern mach_port_t bootstrap_port;
+extern kern_return_t bootstrap_look_up2(mach_port_t bp, const char *service_name,
+                                        mach_port_t *sp, pid_t target_pid,
+                                        uint64_t flags, uint8_t type);
+
+/// Establish a bare libxpc connection and ask who the peer is. This tests message
+/// delivery without NSXPC's protocol layer: a peer pid means the mach channel is
+/// live; invalid with no pid means the lookup/handshake itself is refused.
+static NSString *XPCProbe(NSString *service) {
+    __block BOOL invalid = NO;
+    xpc_connection_t c = xpc_connection_create_mach_service(service.UTF8String, NULL, 0);
+    xpc_connection_set_event_handler(c, ^(xpc_object_t event) {
+        if (event == XPC_ERROR_CONNECTION_INVALID) invalid = YES;
+    });
+    xpc_connection_resume(c);
+    int64_t pid = -1;
+    for (int i = 0; i < 60; i++) {
+        pid_t p = xpc_connection_get_pid(c);
+        if (p > 0) { pid = p; break; }
+        if (invalid) break;
+        usleep(50 * 1000);
+    }
+    xpc_connection_cancel(c);
+    return [NSString stringWithFormat:@"peer pid=%lld invalid=%d", pid, invalid ? 1 : 0];
+}
+
 /// One-shot report of every precondition the grant routes depend on. The UI shows
 /// these lines verbatim so a failure on a new iOS build says which step broke
 /// instead of the generic "grant failed".
@@ -1368,6 +1445,72 @@ NSDictionary *hd_diag(void) {
     NSDictionary *c = hd_connect();
     [lines addObject:[NSString stringWithFormat:@"connect ok=%@ protocol=%@ control=%@ error=%@",
                       c[@"ok"], c[@"protocolReal"], c[@"control"] ?: @"-", c[@"error"] ?: @"-"]];
+
+    NSArray<NSString *> *events = nil;
+    @synchronized (ConnEventsLock()) { events = gConnEvents ? [gConnEvents copy] : nil; }
+    [lines addObject:[NSString stringWithFormat:@"connection events: %@",
+                      events.count ? [events componentsJoinedByString:@" | "] : @"none"]];
+
+    // Does launchd even know the name, and can this sandbox look it up?
+    NSArray<NSString *> *services = @[
+        @"com.apple.siri.VoiceShortcuts.xpc",
+        @"com.apple.siri.voice-shortcuts.xpc",
+        @"com.apple.shortcuts.VoiceShortcuts.xpc",
+        @"com.apple.siriactionsd",
+        @"com.apple.shortcutsd",
+    ];
+    for (NSString *svc in services) {
+        mach_port_t port = MACH_PORT_NULL;
+        kern_return_t kr = bootstrap_look_up2(bootstrap_port, svc.UTF8String, &port, 0, 0, 0);
+        if (kr == KERN_SUCCESS && port != MACH_PORT_NULL)
+            mach_port_deallocate(mach_task_self(), port);
+        [lines addObject:[NSString stringWithFormat:@"mach lookup %@ — kr=%d%@",
+                          svc, kr, kr == KERN_SUCCESS ? @" (visible)" : @" (denied/unknown)"]];
+    }
+
+    [lines addObject:[NSString stringWithFormat:@"raw xpc %@ — %@",
+                      @"com.apple.siri.VoiceShortcuts.xpc",
+                      XPCProbe(@"com.apple.siri.VoiceShortcuts.xpc")]];
+    [lines addObject:[NSString stringWithFormat:@"raw xpc %@ (control) — %@",
+                      @"com.apple.cfprefsd.xpc.daemon",
+                      XPCProbe(@"com.apple.cfprefsd.xpc.daemon")]];
+
+    // Names exactly as the daemon's launchd jobs declare them.
+    NSArray<NSString *> *plists = @[
+        @"/System/Library/LaunchDaemons/com.apple.siriactionsd.plist",
+        @"/System/Library/LaunchDaemons/com.apple.shortcutsd.plist",
+    ];
+    for (NSString *pl in plists) {
+        NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:pl];
+        if (!d) { [lines addObject:[NSString stringWithFormat:@"plist %@ — unreadable", pl]]; continue; }
+        NSArray *mach = [(d[@"MachServices"] ?: @{}) allKeys];
+        [lines addObject:[NSString stringWithFormat:@"plist %@ — program=%@ MachServices=%@",
+                          [pl lastPathComponent], d[@"Program"] ?: d[@"BundleProgram"] ?: @"-",
+                          mach.count ? [mach componentsJoinedByString:@","] : @"none"]];
+    }
+
+    // Is the daemon running at all?
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0 };
+    size_t sz = 0;
+    if (sysctl(mib, 4, NULL, &sz, NULL, 0) == 0 && sz > 0) {
+        struct kinfo_proc *procs = malloc(sz);
+        if (procs && sysctl(mib, 4, procs, &sz, NULL, 0) == 0) {
+            size_t n = sz / sizeof(struct kinfo_proc);
+            NSMutableArray *hits = [NSMutableArray array];
+            for (size_t i = 0; i < n; i++) {
+                NSString *name = [NSString stringWithUTF8String:procs[i].kp_proc.p_comm];
+                if (name && ([name containsString:@"siri"] || [name containsString:@"hortcut"]))
+                    [hits addObject:name];
+            }
+            [lines addObject:[NSString stringWithFormat:@"processes: %@",
+                              hits.count ? [hits componentsJoinedByString:@","] : @"no siri/shortcut daemon running"]];
+        } else {
+            [lines addObject:@"processes: sysctl read failed"];
+        }
+        free(procs);
+    } else {
+        [lines addObject:[NSString stringWithFormat:@"processes: sysctl denied (errno %d)", errno]];
+    }
 
     NSString *carrierErr = nil;
     NSData *bm = nil;
