@@ -26,6 +26,7 @@ final class Console: ObservableObject {
 
 struct ContentView: View {
     @StateObject private var console = Console()
+    @ObservedObject private var license = LicenseManager.shared
     @State private var path = "/private/var/mobile/Media"
     @State private var connected = false
 
@@ -86,6 +87,15 @@ struct ContentView: View {
                     }
                 }
 
+                Section("License") {
+                    NavigationLink {
+                        ActivationView()
+                    } label: {
+                        Label(license.activated ? "Activated" : "Enter license key",
+                              systemImage: license.activated ? "checkmark.seal.fill" : "key.fill")
+                    }
+                }
+
                 Section("Identity") {
                     Button("Show app identity (unentitled)") { showIdentity() }
                 }
@@ -110,7 +120,10 @@ struct ContentView: View {
             }
             .navigationTitle("hotd0g")
             .navigationBarTitleDisplayMode(.inline)
-            .onAppear { console.start() }
+            .onAppear {
+                console.start()
+                Task { @MainActor in await license.revalidate() }
+            }
         }
     }
 

@@ -1,0 +1,6 @@
+.bin/
+config.json
+license.db
+license.db-shm
+license.db-wal
+__pycache__/
