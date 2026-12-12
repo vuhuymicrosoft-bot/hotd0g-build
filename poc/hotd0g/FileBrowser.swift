@@ -98,38 +98,17 @@ struct FileBrowserView: View {
 
     var body: some View {
         List {
-            Section("Grant") {
-                Text(startPath)
-                    .font(.system(.caption, design: .monospaced))
-                    .textSelection(.enabled)
-                if loading {
+            if loading {
+                Section {
                     HStack(spacing: 8) {
                         ProgressView()
-                        Text("granting + listing…").foregroundStyle(.secondary)
+                        Text("Loading…").foregroundStyle(.secondary)
                     }
-                } else {
-                    if let g = grant {
-                        LabeledRow("Route", value: g.route)
-                        LabeledRow("Token") {
-                            Text(g.tokenClass)
-                                .font(.system(.caption, design: .monospaced))
-                                .foregroundStyle(g.tokenClass == "read-write" ? Color.green : Color.secondary)
-                        }
-                        LabeledRow("Writable") {
-                            Text(g.writable ? "yes" : "no")
-                                .font(.system(.caption, design: .monospaced))
-                                .foregroundStyle(g.writable ? Color.green : Color.orange)
-                        }
-                        LabeledRow("Token bytes", value: "\(g.tokenBytes)")
-                        if !g.detail.isEmpty {
-                            Text(g.detail)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    if let errorText = errorText {
-                        Text(errorText).font(.footnote).foregroundStyle(.red)
-                    }
+                }
+            }
+            if let errorText = errorText {
+                Section {
+                    Text(errorText).font(.footnote).foregroundStyle(.red)
                 }
             }
 
