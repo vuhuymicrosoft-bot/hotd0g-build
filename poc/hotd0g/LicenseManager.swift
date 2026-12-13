@@ -36,26 +36,37 @@ final class _XLM: ObservableObject {
     }
 
     func activate(key rawKey: String, completion: @escaping (String?) -> Void) {
+        let finish: (String?) -> Void = { msg in
+            if Thread.isMainThread {
+                DispatchQueue.main.async { completion(msg) }
+            } else {
+                DispatchQueue.main.async { completion(msg) }
+            }
+        }
+
         let canon = Self.canonicalize(rawKey)
         guard let canon = canon else {
-            completion("Invalid key format")
+            print("[hd] canonicalize failed for input length \(rawKey.count)")
+            finish("Invalid key format")
             return
         }
 
         let base = Self.resolveServer(serverURL)
         guard !base.isEmpty else {
-            completion("No server URL")
+            print("[hd] server URL empty")
+            finish("No server URL")
             return
         }
         guard let url = URL(string: base + "/api/activate") else {
-            completion("Invalid URL: \(base)/api/activate")
+            print("[hd] bad URL: \(base)/api/activate")
+            finish("Invalid URL: \(base)/api/activate")
             return
         }
 
         let deviceID = UIDevice.current.identifierForVendor?.uuidString ?? "unknown"
         let bodyDict: [String: Any] = ["key": canon, "device": deviceID, "app": "1.0"]
         guard let bodyData = try? JSONSerialization.data(withJSONObject: bodyDict) else {
-            completion("Failed to encode request")
+            finish("Failed to encode request")
             return
         }
 
@@ -67,14 +78,15 @@ final class _XLM: ObservableObject {
 
         print("[hd] POST \(url)")
 
-        let task = URLSession.shared.dataTask(with: rq) { data, resp, err in
-            DispatchQueue.main.async { [weak self] in
+        let task = URLSession.shared.dataTask(with: rq) { [weak self] data, resp, err in
+            DispatchQueue.main.async {
                 if let err = err {
-                    completion("Network: \(err.localizedDescription)")
+                    print("[hd] network error: \(err)")
+                    finish("Network: \(err.localizedDescription)")
                     return
                 }
                 guard let data = data else {
-                    completion("No response data")
+                    finish("No response data")
                     return
                 }
                 let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
@@ -82,16 +94,16 @@ final class _XLM: ObservableObject {
 
                 guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                     let raw = String(data: data, encoding: .utf8) ?? "?"
-                    completion("Bad JSON (\(statusCode)): \(raw.prefix(80))")
+                    finish("Bad JSON (\(statusCode)): \(raw.prefix(80))")
                     return
                 }
                 guard json["ok"] as? Bool == true else {
-                    completion(json["error"] as? String ?? "Rejected (\(statusCode))")
+                    finish(json["error"] as? String ?? "Rejected (\(statusCode))")
                     return
                 }
                 guard let tk = json["token"] as? String, !tk.isEmpty,
                       let dkVal = json["dk"] as? String, !dkVal.isEmpty else {
-                    completion("Missing token/dk")
+                    finish("Missing token/dk")
                     return
                 }
                 let expVal = json["exp"] as? Int ?? 0
@@ -109,7 +121,7 @@ final class _XLM: ObservableObject {
                 if expVal > 0 { self?.expiresAt = Date(timeIntervalSince1970: Double(expVal)) }
 
                 print("[hd] Activated OK")
-                completion(nil)
+                finish(nil)
             }
         }
         task.resume()

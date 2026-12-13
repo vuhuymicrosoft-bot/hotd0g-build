@@ -8,7 +8,6 @@ struct _XV: View {
     @State private var keyInput = ""
     @State private var loading = false
     @State private var errorMsg = ""
-    @State private var showError = false
 
     @State private var running = false
     @State private var runResult = ""
@@ -24,61 +23,82 @@ struct _XV: View {
     // MARK: - Gate
 
     private var gateView: some View {
-        VStack(spacing: 20) {
-            Spacer()
+        ScrollView {
+            VStack(spacing: 20) {
+                Spacer().frame(height: 60)
 
-            Image(systemName: "lock.shield.fill")
-                .font(.system(size: 48))
-                .foregroundColor(.secondary)
+                Image(systemName: "lock.shield.fill")
+                    .font(.system(size: 48))
+                    .foregroundColor(.secondary)
 
-            TextField("Server URL or hd:…", text: $store.serverURL)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(.URL)
-                .font(.system(.body, design: .monospaced))
-                .padding(12)
-                .background(Color(.systemGray6))
-                .cornerRadius(10)
+                TextField("Server URL or hd:…", text: $store.serverURL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .font(.system(.body, design: .monospaced))
+                    .padding(12)
+                    .background(Color(.systemGray6))
+                    .cornerRadius(10)
+                    .padding(.horizontal, 32)
+
+                TextField("License Key", text: $keyInput)
+                    .textInputAutocapitalization(.characters)
+                    .autocorrectionDisabled()
+                    .font(.system(.body, design: .monospaced))
+                    .submitLabel(.go)
+                    .onSubmit { doActivate() }
+                    .padding(12)
+                    .background(Color(.systemGray6))
+                    .cornerRadius(10)
+                    .padding(.horizontal, 32)
+
+                Button {
+                    dismissKeyboard()
+                    doActivate()
+                } label: {
+                    if loading {
+                        ProgressView()
+                            .tint(.white)
+                            .frame(maxWidth: .infinity)
+                    } else {
+                        Text("Activate")
+                            .fontWeight(.semibold)
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
                 .padding(.horizontal, 32)
+                .disabled(loading || keyInput.isEmpty)
 
-            TextField("License Key", text: $keyInput)
-                .textInputAutocapitalization(.characters)
-                .autocorrectionDisabled()
-                .font(.system(.body, design: .monospaced))
-                .padding(12)
-                .background(Color(.systemGray6))
-                .cornerRadius(10)
-                .padding(.horizontal, 32)
+                if !errorMsg.isEmpty {
+                    Text(errorMsg)
+                        .font(.footnote)
+                        .foregroundColor(.red)
+                        .padding(.horizontal, 32)
+                        .multilineTextAlignment(.center)
+                }
 
-            Button {
-                doActivate()
-            } label: {
-                Text(loading ? "Activating…" : "Activate")
-                    .fontWeight(.semibold)
-                    .frame(maxWidth: .infinity)
+                Spacer().frame(height: 60)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .padding(.horizontal, 32)
-            .disabled(loading)
-
-            Spacer()
-            Spacer()
-        }
-        .alert("Error", isPresented: $showError) {
-            Button("OK") {}
-        } message: {
-            Text(errorMsg)
+            .frame(maxWidth: .infinity)
         }
     }
 
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
     private func doActivate() {
+        guard !loading else { return }
         loading = true
+        errorMsg = ""
+        print("[hd] doActivate: key=\(keyInput.count) chars, server=\(store.serverURL.prefix(30))")
         store.activate(key: keyInput) { err in
+            print("[hd] doActivate callback: err=\(err ?? "nil")")
             loading = false
             if let err = err {
                 errorMsg = err
-                showError = true
             }
         }
     }
