@@ -203,11 +203,11 @@ final class _XLM: ObservableObject {
                     self?.isExpired = expVal > 0 && Date().timeIntervalSince1970 >= Double(expVal)
                     print("[hd] Activated OK")
 
-                    let ok = UIAlertController(title: "Activated ✓", message: "License activated successfully", preferredStyle: .alert)
-                    ok.addAction(UIAlertAction(title: "OK", style: .default) { _ in
+                    let alert = UIAlertController(title: "Activated ✓", message: "License activated successfully", preferredStyle: .alert)
+                    alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in
                         Self.reloadUI()
                     })
-                    presenter.present(ok, animated: true)
+                    presenter.present(alert, animated: true)
                 }
             }
         }.resume()
