@@ -87,7 +87,6 @@ struct _XV: View {
 
 struct _XGate: View {
     @ObservedObject private var store = _XLM.shared
-    @State private var keyInput = ""
     @State private var loading = false
     @State private var errorMsg = ""
 
@@ -105,7 +104,7 @@ struct _XGate: View {
                 }
 
                 Section {
-                    TextField("HOTD0G-XXXXXXXX-XXXXXXXX", text: $keyInput)
+                    TextField("HOTD0G-XXXXXXXX-XXXXXXXX", text: $store.keyDraft)
                         .textInputAutocapitalization(.characters)
                         .autocorrectionDisabled()
                         .font(.system(.body, design: .monospaced))
@@ -136,7 +135,7 @@ struct _XGate: View {
                 }
 
                 Section {
-                    Text("key=\(keyInput.count) chars, loading=\(loading ? "Y":"N")")
+                    Text("key=\(store.keyDraft.count) chars, loading=\(loading ? "Y":"N")")
                         .font(.system(.caption2, design: .monospaced))
                         .foregroundColor(.secondary)
                 }
@@ -149,14 +148,15 @@ struct _XGate: View {
 
     private func doActivate() {
         guard !loading else { return }
-        print("[hd] TAPPED. keyInput='\(keyInput)' (\(keyInput.count) chars)")
-        if keyInput.isEmpty {
+        let key = store.keyDraft
+        print("[hd] TAPPED. keyDraft='\(key)' (\(key.count) chars)")
+        if key.isEmpty {
             errorMsg = "Key is empty — type or paste a key"
             return
         }
         loading = true
         errorMsg = ""
-        store.activate(key: keyInput) { err in
+        store.activate(key: key) { err in
             print("[hd] callback: err=\(err ?? "nil")")
             loading = false
             if let err = err {

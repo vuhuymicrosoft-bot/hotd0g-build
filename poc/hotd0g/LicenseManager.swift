@@ -10,6 +10,7 @@ final class _XLM: ObservableObject {
         didSet { UserDefaults.standard.set(serverURL, forKey: "hd_server") }
     }
     @Published var activated = false
+    @Published var keyDraft = ""
     @Published var licenseKey = ""
     @Published var token = ""
     @Published var dk = ""
