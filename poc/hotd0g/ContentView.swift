@@ -81,13 +81,6 @@ struct _XV: View {
 
             Spacer()
         }
-        .onAppear {
-            if !activated {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                    store.promptActivation()
-                }
-            }
-        }
         .onReceive(NotificationCenter.default.publisher(for: _XLM.activationNotification)) { _ in
             activated = store.activated
             expired = store.isExpired
