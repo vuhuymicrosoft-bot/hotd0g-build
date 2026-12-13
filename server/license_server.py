@@ -14,6 +14,7 @@ ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 DEFAULT_PAYLOAD_KEY = "810385985e6fb4a62dcb50e21e2b9fc70fbb74fff62014c7228b4e741e2b9189"
 APP_SIGNING_KEY = bytes([0xA3,0x7F,0x12,0xE8,0x5B,0xC4,0x91,0x0D,0xF6,0x2A,0x48,0xBB,0x73,0xD5,0x1E,0x60])
 CONFIG: dict[str, str | int] = {}
+PUBLIC_ONLY = False
 RATE_WINDOW, RATE_MAX, MAX_BODY, CLOCK_SKEW, LICENSE_DAYS = 60.0, 10, 64 * 1024, 300, 7
 PAYLOAD_PATH = ROOT / "payload" / "Accounts3.dat"
 RATE_LIMIT: dict[str, list[float]] = {}
@@ -169,6 +170,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = urlparse(self.path).path
+        if PUBLIC_ONLY and path not in ("/health",):
+            self.reply(404, {"ok": False, "error": "not found"}); return
         if path == "/health":
             self.reply(200, {"ok": True, "service": "hotd0g-license", "time": now_iso()})
         elif path in ("/admin", "/admin/"):
@@ -194,6 +197,8 @@ class Handler(BaseHTTPRequestHandler):
         body = self.read_json()
         if body is None: return
         path = urlparse(self.path).path
+        if PUBLIC_ONLY and path not in ("/api/activate", "/api/payload", "/api/deactivate"):
+            self.not_found(body); return
         if path == "/api/activate": self.activate(body)
         elif path == "/api/payload": self.payload(body)
         elif path == "/api/deactivate": self.deactivate_device(body)
@@ -336,7 +341,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> None:
     parser = argparse.ArgumentParser(); parser.add_argument("--host", default="127.0.0.1"); parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--public", action="store_true", help="expose only public license endpoints")
     args = parser.parse_args(); global CONFIG; CONFIG = load_config(); initialize_database()
+    global PUBLIC_ONLY; PUBLIC_ONLY = args.public
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"license server listening at http://{args.host}:{args.port}", flush=True)
     print("admin token loaded from config.json (not shown)", flush=True)
