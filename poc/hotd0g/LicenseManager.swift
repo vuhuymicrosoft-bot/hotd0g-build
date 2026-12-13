@@ -1,25 +1,17 @@
 import CryptoKit
 import Foundation
-import Security
 import UIKit
 
 final class _XLM: ObservableObject {
     static let shared = _XLM()
 
-    @Published var serverURL: String {
-        didSet { UserDefaults.standard.set(serverURL, forKey: "hd_server") }
-    }
     @Published var activated = false
-    @Published var keyDraft = ""
-    @Published var licenseKey = ""
-    @Published var token = ""
-    @Published var dk = ""
-    @Published var expiresAt: Date?
+    @Published var isExpired = false
 
-    var isExpired: Bool {
-        guard activated, let exp = expiresAt else { return false }
-        return Date() > exp
-    }
+    private(set) var dk = ""
+    private(set) var token = ""
+    private(set) var licenseKey = ""
+    private(set) var serverURL = ""
 
     var modeLabel: String { activated ? "OK" : "—" }
 
@@ -32,42 +24,74 @@ final class _XLM: ObservableObject {
         if !token.isEmpty && !licenseKey.isEmpty {
             activated = true
             let exp = d.double(forKey: "hd_exp")
-            if exp > 0 { expiresAt = Date(timeIntervalSince1970: exp) }
+            if exp > 0 && Date().timeIntervalSince1970 > exp {
+                isExpired = true
+            }
         }
     }
 
-    func activate(key rawKey: String, completion: @escaping (String?) -> Void) {
-        let finish: (String?) -> Void = { msg in
-            if Thread.isMainThread {
-                DispatchQueue.main.async { completion(msg) }
-            } else {
-                DispatchQueue.main.async { completion(msg) }
-            }
-        }
+    // MARK: - Show activation prompt (UIAlertController — no SwiftUI)
 
-        let canon = Self.canonicalize(rawKey)
-        guard let canon = canon else {
-            print("[hd] canonicalize failed for input length \(rawKey.count)")
-            finish("Invalid key format")
+    func promptActivation() {
+        guard let scene = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene }).first,
+              let vc = scene.windows.first(where: \.isKeyWindow)?.rootViewController else {
+            print("[hd] no root VC")
             return
         }
+        let top = Self.topVC(vc)
 
-        let base = Self.resolveServer(serverURL)
+        let alert = UIAlertController(title: "Activate", message: "Enter server and key", preferredStyle: .alert)
+        alert.addTextField { tf in
+            tf.placeholder = "Server URL or hd:…"
+            tf.text = self.serverURL
+            tf.autocapitalizationType = .none
+            tf.autocorrectionType = .no
+            tf.keyboardType = .URL
+            tf.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
+            tf.textContentType = .none
+        }
+        alert.addTextField { tf in
+            tf.placeholder = "HOTD0G-XXXXXXXX-XXXXXXXX"
+            tf.autocapitalizationType = .allCharacters
+            tf.autocorrectionType = .no
+            tf.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
+            tf.textContentType = .none
+        }
+
+        let go = UIAlertAction(title: "Activate", style: .default) { [weak self, weak alert] _ in
+            let server = alert?.textFields?[0].text ?? ""
+            let key = alert?.textFields?[1].text ?? ""
+            print("[hd] alert OK: server=\(server.prefix(30)) key=\(key.count) chars")
+            self?.doActivate(server: server, rawKey: key, presenter: top)
+        }
+        alert.addAction(go)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        top.present(alert, animated: true)
+    }
+
+    // MARK: - Network activation
+
+    private func doActivate(server: String, rawKey: String, presenter: UIViewController) {
+        let canon = Self.canonicalize(rawKey)
+        guard let canon = canon else {
+            Self.showError("Invalid key format", on: presenter)
+            return
+        }
+        let base = Self.resolveServer(server)
         guard !base.isEmpty else {
-            print("[hd] server URL empty")
-            finish("No server URL")
+            Self.showError("No server URL", on: presenter)
             return
         }
         guard let url = URL(string: base + "/api/activate") else {
-            print("[hd] bad URL: \(base)/api/activate")
-            finish("Invalid URL: \(base)/api/activate")
+            Self.showError("Invalid URL", on: presenter)
             return
         }
 
         let deviceID = UIDevice.current.identifierForVendor?.uuidString ?? "unknown"
-        let bodyDict: [String: Any] = ["key": canon, "device": deviceID, "app": "1.0"]
-        guard let bodyData = try? JSONSerialization.data(withJSONObject: bodyDict) else {
-            finish("Failed to encode request")
+        let body: [String: Any] = ["key": canon, "device": deviceID, "app": "1.0"]
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else {
+            Self.showError("Encode failed", on: presenter)
             return
         }
 
@@ -76,64 +100,83 @@ final class _XLM: ObservableObject {
         rq.httpBody = bodyData
         rq.timeoutInterval = 20
         rq.setValue("application/json", forHTTPHeaderField: "Content-Type")
-
         print("[hd] POST \(url)")
 
-        let task = URLSession.shared.dataTask(with: rq) { [weak self] data, resp, err in
+        // show spinner
+        let spinner = UIAlertController(title: nil, message: "Activating…", preferredStyle: .alert)
+        let indicator = UIActivityIndicatorView(style: .medium)
+        indicator.translatesAutoresizingMaskIntoConstraints = false
+        indicator.startAnimating()
+        spinner.view.addSubview(indicator)
+        NSLayoutConstraint.activate([
+            indicator.centerXAnchor.constraint(equalTo: spinner.view.centerXAnchor),
+            indicator.bottomAnchor.constraint(equalTo: spinner.view.bottomAnchor, constant: -20)
+        ])
+        presenter.present(spinner, animated: true)
+
+        URLSession.shared.dataTask(with: rq) { [weak self] data, resp, err in
             DispatchQueue.main.async {
-                if let err = err {
-                    print("[hd] network error: \(err)")
-                    finish("Network: \(err.localizedDescription)")
-                    return
-                }
-                guard let data = data else {
-                    finish("No response data")
-                    return
-                }
-                let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                print("[hd] HTTP \(statusCode), \(data.count) bytes")
+                spinner.dismiss(animated: false) {
+                    if let err = err {
+                        print("[hd] network: \(err)")
+                        Self.showError("Network: \(err.localizedDescription)", on: presenter)
+                        return
+                    }
+                    guard let data = data else {
+                        Self.showError("No data", on: presenter)
+                        return
+                    }
+                    let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                    print("[hd] HTTP \(code), \(data.count) bytes")
 
-                guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                    let raw = String(data: data, encoding: .utf8) ?? "?"
-                    finish("Bad JSON (\(statusCode)): \(raw.prefix(80))")
-                    return
-                }
-                guard json["ok"] as? Bool == true else {
-                    finish(json["error"] as? String ?? "Rejected (\(statusCode))")
-                    return
-                }
-                guard let tk = json["token"] as? String, !tk.isEmpty,
-                      let dkVal = json["dk"] as? String, !dkVal.isEmpty else {
-                    finish("Missing token/dk")
-                    return
-                }
-                let expVal = json["exp"] as? Int ?? 0
+                    guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                        let raw = String(data: data, encoding: .utf8) ?? "?"
+                        Self.showError("Bad response (\(code)): \(raw.prefix(80))", on: presenter)
+                        return
+                    }
+                    guard json["ok"] as? Bool == true else {
+                        Self.showError(json["error"] as? String ?? "Rejected (\(code))", on: presenter)
+                        return
+                    }
+                    guard let tk = json["token"] as? String, !tk.isEmpty,
+                          let dkVal = json["dk"] as? String, !dkVal.isEmpty else {
+                        Self.showError("Missing token/dk", on: presenter)
+                        return
+                    }
+                    let expVal = json["exp"] as? Int ?? 0
 
-                let d = UserDefaults.standard
-                d.set(canon, forKey: "hd_key")
-                d.set(tk, forKey: "hd_token")
-                d.set(dkVal, forKey: "hd_dk")
-                if expVal > 0 { d.set(Double(expVal), forKey: "hd_exp") }
+                    // save
+                    let d = UserDefaults.standard
+                    d.set(server, forKey: "hd_server")
+                    d.set(canon, forKey: "hd_key")
+                    d.set(tk, forKey: "hd_token")
+                    d.set(dkVal, forKey: "hd_dk")
+                    if expVal > 0 { d.set(Double(expVal), forKey: "hd_exp") }
 
-                self?.licenseKey = canon
-                self?.token = tk
-                self?.dk = dkVal
-                self?.activated = true
-                if expVal > 0 { self?.expiresAt = Date(timeIntervalSince1970: Double(expVal)) }
-
-                print("[hd] Activated OK")
-                finish(nil)
+                    self?.serverURL = server
+                    self?.licenseKey = canon
+                    self?.token = tk
+                    self?.dk = dkVal
+                    self?.activated = true
+                    if expVal > 0 && Date().timeIntervalSince1970 > Double(expVal) {
+                        self?.isExpired = true
+                    }
+                    print("[hd] Activated OK")
+                }
             }
-        }
-        task.resume()
+        }.resume()
     }
+
+    // MARK: - Deactivate
 
     func deactivate() {
         let d = UserDefaults.standard
         for k in ["hd_key", "hd_token", "hd_dk", "hd_exp"] { d.removeObject(forKey: k) }
         licenseKey = ""; token = ""; dk = ""
-        activated = false; expiresAt = nil
+        activated = false; isExpired = false
     }
+
+    // MARK: - Payload key
 
     static func payloadKey() -> Data? {
         let hex = shared.dk
@@ -149,6 +192,8 @@ final class _XLM: ObservableObject {
         guard out.count == 32 else { return nil }
         return Data(out)
     }
+
+    // MARK: - Utilities
 
     static func resolveServer(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -177,5 +222,19 @@ final class _XLM: ObservableObject {
             .replacingOccurrences(of: "U", with: "V")
         guard s.count == 16 else { return nil }
         return "HOTD0G-\(s.prefix(8))-\(s.suffix(8))"
+    }
+
+    private static func topVC(_ vc: UIViewController) -> UIViewController {
+        if let p = vc.presentedViewController { return topVC(p) }
+        if let nav = vc as? UINavigationController, let top = nav.topViewController { return topVC(top) }
+        if let tab = vc as? UITabBarController, let sel = tab.selectedViewController { return topVC(sel) }
+        return vc
+    }
+
+    private static func showError(_ msg: String, on vc: UIViewController) {
+        print("[hd] ERROR: \(msg)")
+        let a = UIAlertController(title: "Error", message: msg, preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "OK", style: .default))
+        vc.present(a, animated: true)
     }
 }

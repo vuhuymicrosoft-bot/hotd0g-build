@@ -83,130 +83,37 @@ struct _XV: View {
     }
 }
 
-// MARK: - Gate (UIKit TextField to bypass SwiftUI autofill ghost)
+// MARK: - Gate (pure UIKit alert — no SwiftUI TextField)
 
 struct _XGate: View {
     @ObservedObject private var store = _XLM.shared
-    @State private var loading = false
-    @State private var errorMsg = ""
 
     var body: some View {
-        NavigationView {
-            Form {
-                Section {
-                    _HdField(text: $store.serverURL, placeholder: "Server URL or hd:…",
-                             capitalize: false, keyboard: .URL)
-                        .frame(height: 36)
-                } header: {
-                    Text("Server")
-                }
+        VStack(spacing: 24) {
+            Spacer()
 
-                Section {
-                    _HdField(text: $store.keyDraft, placeholder: "HOTD0G-XXXXXXXX-XXXXXXXX",
-                             capitalize: true, keyboard: .asciiCapable, onReturn: doActivate)
-                        .frame(height: 36)
-                } header: {
-                    Text("License Key")
-                }
+            Image(systemName: "lock.shield.fill")
+                .font(.system(size: 56))
+                .foregroundColor(.secondary)
 
-                Section {
-                    Button(action: doActivate) {
-                        HStack {
-                            Text(loading ? "Activating…" : "Activate")
-                            Spacer()
-                            if loading {
-                                ProgressView()
-                            }
-                        }
-                    }
-                }
+            Text("hotd0g")
+                .font(.title2.weight(.semibold))
 
-                if !errorMsg.isEmpty {
-                    Section {
-                        Text(errorMsg)
-                            .foregroundColor(.red)
-                            .font(.footnote)
-                    }
-                }
-
-                Section {
-                    Text("key=\(store.keyDraft.count) chars, loading=\(loading ? "Y":"N")")
-                        .font(.system(.caption2, design: .monospaced))
-                        .foregroundColor(.secondary)
-                }
+            Button {
+                store.promptActivation()
+            } label: {
+                Text("Activate License")
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity)
+                    .padding(16)
+                    .background(Color.accentColor)
+                    .foregroundColor(.white)
+                    .cornerRadius(14)
             }
-            .navigationTitle("hotd0g")
-            .navigationBarTitleDisplayMode(.inline)
-        }
-        .navigationViewStyle(.stack)
-    }
+            .padding(.horizontal, 40)
 
-    private func doActivate() {
-        guard !loading else { return }
-        let key = store.keyDraft
-        print("[hd] TAPPED. keyDraft='\(key)' (\(key.count) chars)")
-        if key.isEmpty {
-            errorMsg = "Key is empty — type or paste a key"
-            return
-        }
-        loading = true
-        errorMsg = ""
-        store.activate(key: key) { err in
-            print("[hd] callback: err=\(err ?? "nil")")
-            loading = false
-            if let err = err {
-                errorMsg = err
-            }
-        }
-    }
-}
-
-// MARK: - UIKit TextField wrapper
-
-struct _HdField: UIViewRepresentable {
-    @Binding var text: String
-    var placeholder: String
-    var capitalize: Bool
-    var keyboard: UIKeyboardType = .default
-    var onReturn: (() -> Void)?
-
-    func makeUIView(context: Context) -> UITextField {
-        let tf = UITextField()
-        tf.placeholder = placeholder
-        tf.font = .monospacedSystemFont(ofSize: 16, weight: .regular)
-        tf.autocorrectionType = .no
-        tf.spellCheckingType = .no
-        tf.smartQuotesType = .no
-        tf.smartDashesType = .no
-        tf.autocapitalizationType = capitalize ? .allCharacters : .none
-        tf.keyboardType = keyboard
-        tf.returnKeyType = .go
-        tf.textContentType = .none
-        tf.text = text
-        tf.delegate = context.coordinator
-        tf.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
-        return tf
-    }
-
-    func updateUIView(_ tf: UITextField, context: Context) {
-        if tf.text != text { tf.text = text }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-    final class Coordinator: NSObject, UITextFieldDelegate {
-        let parent: _HdField
-        init(_ parent: _HdField) { self.parent = parent }
-
-        @objc func changed(_ tf: UITextField) {
-            let val = tf.text ?? ""
-            print("[hd] field changed: '\(val.prefix(8))…' (\(val.count) chars)")
-            parent.text = val
-        }
-
-        func textFieldShouldReturn(_ tf: UITextField) -> Bool {
-            parent.onReturn?()
-            return true
+            Spacer()
+            Spacer()
         }
     }
 }
