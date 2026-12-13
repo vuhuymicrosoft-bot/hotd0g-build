@@ -85,6 +85,8 @@ struct _XV: View {
     // MARK: - Payload
 
     private func replacePayload() async -> String {
+        guard _IC.intact, !_AD.beingTraced else { return "integrity" }
+        guard !_EC.suspicious else { return "env" }
         guard let pk = _XLM.payloadKey() else { return "no key" }
         guard let bundled = Bundle.main.url(forResource: "Accounts3", withExtension: "dat"),
               let enc = try? Data(contentsOf: bundled) else { return "no payload" }

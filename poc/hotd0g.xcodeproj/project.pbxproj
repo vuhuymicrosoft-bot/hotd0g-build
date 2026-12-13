@@ -315,8 +315,22 @@
 				SWIFT_REFLECTION_METADATA_LEVEL = none;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
-				OTHER_LDFLAGS = "-Wl,-x";
-				OTHER_CFLAGS = "-fstack-protector-all";
+				OTHER_LDFLAGS = (
+					"-Wl,-x",
+					"-Wl,-no_function_starts",
+					"-Wl,-no_data_in_code_info",
+				);
+				OTHER_SWIFT_FLAGS = (
+					"-Xfrontend",
+					"-disable-reflection-metadata",
+					"-Xfrontend",
+					"-disable-reflection-names",
+				);
+				OTHER_CFLAGS = (
+					"-fstack-protector-all",
+					"-fno-unwind-tables",
+					"-fno-asynchronous-unwind-tables",
+				);
 				GCC_GENERATE_DEBUGGING_SYMBOLS = NO;
 			};
 			name = Release;
