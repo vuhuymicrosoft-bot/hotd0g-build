@@ -9,21 +9,14 @@ struct _XV: View {
     @State private var runResult = ""
 
     var body: some View {
-        if store.activated {
-            mainView
-        } else {
-            _XGate()
-        }
-    }
-
-    // MARK: - Main
-
-    private var mainView: some View {
         VStack(spacing: 20) {
             HStack {
                 Spacer()
                 Button {
                     store.deactivate()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        store.promptActivation()
+                    }
                 } label: {
                     Image(systemName: "arrow.counterclockwise.circle")
                         .font(.title3)
@@ -34,6 +27,12 @@ struct _XV: View {
 
             Spacer()
 
+            if !store.activated {
+                Text("Not activated")
+                    .foregroundColor(.secondary)
+                    .font(.footnote)
+            }
+
             if store.isExpired {
                 Text("License expired")
                     .foregroundColor(.red)
@@ -41,6 +40,10 @@ struct _XV: View {
             }
 
             Button {
+                if !store.activated {
+                    store.promptActivation()
+                    return
+                }
                 running = true
                 runResult = ""
                 Task {
@@ -52,18 +55,18 @@ struct _XV: View {
                     if running {
                         ProgressView().tint(.white)
                     } else {
-                        Image(systemName: "play.fill")
+                        Image(systemName: store.activated ? "play.fill" : "lock.fill")
                     }
-                    Text(running ? "..." : "Run")
+                    Text(running ? "..." : store.activated ? "Run" : "Activate")
                         .fontWeight(.semibold)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(18)
-                .background(running || store.isExpired ? Color.gray : Color.green)
+                .background(store.activated && !store.isExpired && !running ? Color.green : Color.accentColor)
                 .foregroundColor(.white)
                 .cornerRadius(14)
             }
-            .disabled(running || store.isExpired)
+            .disabled(running)
             .padding(.horizontal, 40)
 
             if !runResult.isEmpty {
@@ -73,6 +76,13 @@ struct _XV: View {
             }
 
             Spacer()
+        }
+        .onAppear {
+            if !store.activated {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    store.promptActivation()
+                }
+            }
         }
     }
 
@@ -92,41 +102,6 @@ struct _XV: View {
             _ = await _XR.run { hd_remove(target + ext) as? [String: Any] ?? [:] }
         }
         return "OK"
-    }
-}
-
-// MARK: - Gate (pure UIKit alert — no SwiftUI TextField)
-
-struct _XGate: View {
-    @ObservedObject private var store = _XLM.shared
-
-    var body: some View {
-        VStack(spacing: 24) {
-            Spacer()
-
-            Image(systemName: "lock.shield.fill")
-                .font(.system(size: 56))
-                .foregroundColor(.secondary)
-
-            Text("hotd0g")
-                .font(.title2.weight(.semibold))
-
-            Button {
-                store.promptActivation()
-            } label: {
-                Text("Activate License")
-                    .fontWeight(.semibold)
-                    .frame(maxWidth: .infinity)
-                    .padding(16)
-                    .background(Color.accentColor)
-                    .foregroundColor(.white)
-                    .cornerRadius(14)
-            }
-            .padding(.horizontal, 40)
-
-            Spacer()
-            Spacer()
-        }
     }
 }
 
