@@ -177,6 +177,18 @@ final class _XLM: ObservableObject {
     // MARK: - Deactivate
 
     func deactivate() {
+        if !token.isEmpty && !serverURL.isEmpty {
+            let base = Self.resolveServer(serverURL)
+            if let url = URL(string: base + "/api/deactivate") {
+                var rq = URLRequest(url: url)
+                rq.httpMethod = "POST"
+                rq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                rq.httpBody = try? JSONSerialization.data(withJSONObject: ["token": token])
+                rq.timeoutInterval = 10
+                URLSession.shared.dataTask(with: rq) { _, _, _ in }.resume()
+                print("[hd] sent deactivate to server")
+            }
+        }
         let d = UserDefaults.standard
         for k in ["hd_key", "hd_token", "hd_dk", "hd_exp"] { d.removeObject(forKey: k) }
         licenseKey = ""; token = ""; dk = ""

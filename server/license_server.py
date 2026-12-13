@@ -142,11 +142,27 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/health":
             self.reply(200, {"ok": True, "service": "hotd0g-license", "time": now_iso()})
             return
+        if path in ("/admin", "/admin/"):
+            self.serve_admin()
+            return
         if path == "/api/admin/keys":
             if self.admin_ok():
                 self.list_keys()
             return
         self.reply(404, {"ok": False, "error": "not found"})
+
+    def serve_admin(self) -> None:
+        admin_file = ROOT / "admin.html"
+        if not admin_file.exists():
+            self.reply(404, {"ok": False, "error": "admin.html not found"})
+            return
+        body = admin_file.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
@@ -159,6 +175,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/admin/keys":
             if self.admin_ok():
                 self.create_keys(body)
+            return
+        if path == "/api/deactivate":
+            self.deactivate_device(body)
             return
         if path == "/api/admin/revoke":
             if self.admin_ok():
@@ -224,6 +243,21 @@ class Handler(BaseHTTPRequestHandler):
             })
         finally:
             connection.close()
+
+    def deactivate_device(self, body: dict) -> None:
+        token = str(body.get("token", "")).strip()
+        if not token:
+            self.reply(400, {"ok": False, "error": "token required"})
+            return
+        connection = database()
+        try:
+            deleted = connection.execute(
+                "DELETE FROM activations WHERE token = ?", (token,)
+            ).rowcount
+            connection.commit()
+        finally:
+            connection.close()
+        self.reply(200, {"ok": bool(deleted)})
 
     def list_keys(self) -> None:
         connection = database()
