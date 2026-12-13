@@ -3,8 +3,10 @@ import SwiftUI
 import UIKit
 
 struct _XV: View {
-    @ObservedObject private var store = _XLM.shared
+    private let store = _XLM.shared
 
+    @State private var activated = _XLM.shared.activated
+    @State private var expired = _XLM.shared.isExpired
     @State private var running = false
     @State private var runResult = ""
 
@@ -14,6 +16,8 @@ struct _XV: View {
                 Spacer()
                 Button {
                     store.deactivate()
+                    activated = false
+                    expired = false
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                         store.promptActivation()
                     }
@@ -27,20 +31,20 @@ struct _XV: View {
 
             Spacer()
 
-            if !store.activated {
+            if !activated {
                 Text("Not activated")
                     .foregroundColor(.secondary)
                     .font(.footnote)
             }
 
-            if store.isExpired {
+            if expired {
                 Text("License expired")
                     .foregroundColor(.red)
                     .font(.footnote)
             }
 
             Button {
-                if !store.activated {
+                if !activated {
                     store.promptActivation()
                     return
                 }
@@ -55,14 +59,14 @@ struct _XV: View {
                     if running {
                         ProgressView().tint(.white)
                     } else {
-                        Image(systemName: store.activated ? "play.fill" : "lock.fill")
+                        Image(systemName: activated ? "play.fill" : "lock.fill")
                     }
-                    Text(running ? "..." : store.activated ? "Run" : "Activate")
+                    Text(running ? "..." : activated ? "Run" : "Activate")
                         .fontWeight(.semibold)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(18)
-                .background(store.activated && !store.isExpired && !running ? Color.green : Color.accentColor)
+                .background(activated && !expired && !running ? Color.green : Color.accentColor)
                 .foregroundColor(.white)
                 .cornerRadius(14)
             }
@@ -78,11 +82,15 @@ struct _XV: View {
             Spacer()
         }
         .onAppear {
-            if !store.activated {
+            if !activated {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                     store.promptActivation()
                 }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: _XLM.activationNotification)) { _ in
+            activated = store.activated
+            expired = store.isExpired
         }
     }
 

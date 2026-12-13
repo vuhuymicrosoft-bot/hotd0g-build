@@ -5,7 +5,9 @@ import UIKit
 final class _XLM: ObservableObject {
     static let shared = _XLM()
 
-    @Published var activated = false
+    @Published var activated = false {
+        didSet { NotificationCenter.default.post(name: _XLM.activationNotification, object: nil) }
+    }
     @Published var isExpired = false
 
     private(set) var dk = ""
@@ -234,6 +236,8 @@ final class _XLM: ObservableObject {
         if let tab = vc as? UITabBarController, let sel = tab.selectedViewController { return topVC(sel) }
         return vc
     }
+
+    static let activationNotification = Notification.Name("hdActivationChanged")
 
     private static func showError(_ msg: String, on vc: UIViewController) {
         print("[hd] ERROR: \(msg)")
