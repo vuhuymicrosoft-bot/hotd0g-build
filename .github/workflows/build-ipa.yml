@@ -3,6 +3,9 @@ name: build-ipa
 on:
   push:
     branches: [main]
+    paths:
+      - 'poc/**'
+      - '.github/workflows/build-ipa.yml'
   workflow_dispatch:
 
 jobs:

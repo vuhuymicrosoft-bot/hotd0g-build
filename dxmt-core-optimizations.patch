@@ -1,0 +1,22 @@
+diff --git a/src/d3d11/d3d11_pipeline_cache.cpp b/src/d3d11/d3d11_pipeline_cache.cpp
+index ec17d04..ad52ae2 100644
+--- a/src/d3d11/d3d11_pipeline_cache.cpp
++++ b/src/d3d11/d3d11_pipeline_cache.cpp
+@@ -224,7 +224,7 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+       std::shared_lock<std::shared_mutex> lock(mutex_shares);
+       auto result = shaders_.find(sha1);
+       if (result != shaders_.end()) {
+-        return shaders_.at(sha1).get();
++        return result->second.get();
+       }
+     }
+     sm50_error_t err;
+@@ -240,7 +240,7 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+       std::unique_lock<std::shared_mutex> lock(mutex_shares);
+       auto result = shaders_.find(sha1);
+       if (result != shaders_.end()) {
+-        return shaders_.at(sha1).get();
++        return result->second.get();
+       }
+ #ifdef DXMT_DEBUG
+       shader->bytecode = malloc(BytecodeLength);
