@@ -3,22 +3,19 @@ import SwiftUI
 import UIKit
 
 struct _XV: View {
-    @State private var v = 0
     @State private var running = false
     @State private var runResult = ""
 
-    private var on: Bool { _XLM.shared.activated }
+    private let activated = _XLM.shared.activated
 
     var body: some View {
-        let _ = v
         VStack(spacing: 20) {
-            if on {
+            if activated {
                 HStack {
                     Spacer()
                     Button {
                         _XLM.shared.deactivate()
-                        runResult = ""
-                        v += 1
+                        _XLM.reloadUI()
                     } label: {
                         Image(systemName: "arrow.counterclockwise.circle")
                             .font(.title3)
@@ -30,7 +27,7 @@ struct _XV: View {
 
             Spacer()
 
-            if on {
+            if activated {
                 Button {
                     running = true
                     runResult = ""
@@ -62,9 +59,7 @@ struct _XV: View {
                     .foregroundColor(.secondary)
 
                 Button {
-                    _XLM.shared.promptActivation { [self] in
-                        v += 1
-                    }
+                    _XLM.shared.promptActivation()
                 } label: {
                     Text("Activate")
                         .fontWeight(.semibold)

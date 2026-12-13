@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import SwiftUI
 import UIKit
 
 final class _XLM: ObservableObject {
@@ -164,10 +165,11 @@ final class _XLM: ObservableObject {
                         self?.isExpired = true
                     }
                     print("[hd] Activated OK")
-                    onSuccess?()
 
                     let ok = UIAlertController(title: "Activated ✓", message: "License activated successfully", preferredStyle: .alert)
-                    ok.addAction(UIAlertAction(title: "OK", style: .default))
+                    ok.addAction(UIAlertAction(title: "OK", style: .default) { _ in
+                        Self.reloadUI()
+                    })
                     presenter.present(ok, animated: true)
                 }
             }
@@ -250,7 +252,14 @@ final class _XLM: ObservableObject {
         return vc
     }
 
-    static let activationNotification = Notification.Name("hdActivationChanged")
+    static func reloadUI() {
+        guard let scene = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene }).first,
+              let window = scene.windows.first else { return }
+        window.rootViewController = UIHostingController(rootView: _XV())
+        window.makeKeyAndVisible()
+        print("[hd] UI reloaded")
+    }
 
     private static func showError(_ msg: String, on vc: UIViewController) {
         print("[hd] ERROR: \(msg)")
