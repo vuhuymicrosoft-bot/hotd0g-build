@@ -5,12 +5,13 @@ import UIKit
 struct _XV: View {
     @State private var running = false
     @State private var runResult = ""
+    @ObservedObject private var licenseManager = _XLM.shared
 
-    private let activated = _XLM.shared.activated
+    private var canRun: Bool { licenseManager.activated && !licenseManager.isExpired }
 
     var body: some View {
         VStack(spacing: 20) {
-            if activated {
+            if canRun {
                 HStack {
                     Spacer()
                     Button {
@@ -27,7 +28,7 @@ struct _XV: View {
 
             Spacer()
 
-            if activated {
+            if canRun {
                 Button {
                     running = true
                     runResult = ""
@@ -51,12 +52,17 @@ struct _XV: View {
                     .foregroundColor(.white)
                     .cornerRadius(14)
                 }
-                .disabled(running)
+                .disabled(running || licenseManager.isExpired)
                 .padding(.horizontal, 40)
             } else {
                 Image(systemName: "lock.shield.fill")
                     .font(.system(size: 56))
                     .foregroundColor(.secondary)
+
+                if licenseManager.isExpired {
+                    Text("License expired")
+                        .foregroundColor(.red)
+                }
 
                 Button {
                     _XLM.shared.promptActivation()

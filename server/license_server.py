@@ -122,7 +122,9 @@ def rate_ok(ip: str) -> bool:
 
 
 def sign_response(payload: dict) -> str:
-    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    signed = {key: payload[key] for key in ("dk", "exp", "key", "ok", "token")
+              if key in payload}
+    raw = json.dumps(signed, sort_keys=True, separators=(",", ":"))
     return hmac.new(APP_SIGNING_KEY, raw.encode(), hashlib.sha256).hexdigest()[:16]
 
 
@@ -225,7 +227,11 @@ class Handler(BaseHTTPRequestHandler):
 
         key = canonical_key(str(body.get("key", "")))
         device = str(body.get("device", "")).strip()
-        ts = int(body.get("ts", 0))
+        try:
+            ts = int(body.get("ts", 0))
+        except (TypeError, ValueError):
+            self.reply(400, {"ok": False, "error": "invalid timestamp"})
+            return
         sig = str(body.get("sig", ""))
         if key is None:
             self.reply(400, {"ok": False, "error": "invalid key"})
@@ -298,14 +304,29 @@ class Handler(BaseHTTPRequestHandler):
             connection.close()
 
     def deactivate_device(self, body: dict) -> None:
+        key = canonical_key(str(body.get("key", "")))
+        device = str(body.get("device", "")).strip()
+        try:
+            ts = int(body.get("ts", 0))
+        except (TypeError, ValueError):
+            self.reply(400, {"ok": False, "error": "invalid timestamp"})
+            return
+        sig = str(body.get("sig", ""))
         token = str(body.get("token", "")).strip()
-        if not token:
-            self.reply(400, {"ok": False, "error": "token required"})
+        if key is None or not device or len(device) > 128 or not token:
+            self.reply(400, {"ok": False, "error": "key, device, and token are required"})
+            return
+        if abs(time.time() - ts) > 300:
+            self.reply(400, {"ok": False, "error": "clock skew"})
+            return
+        if not sig or not verify_request_sig(body, sig):
+            self.reply(403, {"ok": False, "error": "bad signature"})
             return
         connection = database()
         try:
             deleted = connection.execute(
-                "DELETE FROM activations WHERE token = ?", (token,)
+                "DELETE FROM activations WHERE token = ? AND key = ? AND device = ?",
+                (token, key, device),
             ).rowcount
             connection.commit()
         finally:

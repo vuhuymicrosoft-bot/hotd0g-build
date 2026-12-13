@@ -21,6 +21,15 @@ final class _XLM: ObservableObject {
         _IC.snapshot()
         _ = _Decoy.validate("", salt: _Noise.sum)
 
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in self?.refreshExpiry() }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in self?.refreshExpiry() }
+
         let d = UserDefaults.standard
         serverURL = d.string(forKey: _S.kServer) ?? ""
         licenseKey = d.string(forKey: _S.kKey) ?? ""
@@ -31,7 +40,17 @@ final class _XLM: ObservableObject {
             let exp = d.double(forKey: _S.kExp)
             if exp > 0 && Date().timeIntervalSince1970 > exp {
                 isExpired = true
+                activated = false
             }
+        }
+    }
+
+    private func refreshExpiry() {
+        let exp = UserDefaults.standard.double(forKey: _S.kExp)
+        guard exp > 0 else { return }
+        if Date().timeIntervalSince1970 >= exp {
+            isExpired = true
+            activated = false
         }
     }
 
@@ -154,7 +173,18 @@ final class _XLM: ObservableObject {
                         Self.showError("Missing token/dk", on: presenter)
                         return
                     }
-                    let expVal = json[_S.jExp] as? Int ?? 0
+                    guard let rsig = json["rsig"] as? String, !rsig.isEmpty,
+                          let expVal = json[_S.jExp] as? Int,
+                          let returnedKey = json[_S.jKey] as? String,
+                          let ok = json[_S.jOk] as? Bool,
+                          ok,
+                          returnedKey == canon,
+                          _SIG.verifyResponse(dk: dkVal, exp: expVal,
+                                              key: returnedKey, ok: ok, token: tk,
+                                              signature: rsig) else {
+                        Self.showError("Invalid response signature", on: presenter)
+                        return
+                    }
                     let deviceID = _DID.id
                     let realDk = _SIG.decryptDk(dkVal, token: tk, device: deviceID)
 
@@ -170,9 +200,7 @@ final class _XLM: ObservableObject {
                     self?.token = tk
                     self?.dk = realDk
                     self?.activated = true
-                    if expVal > 0 && Date().timeIntervalSince1970 > Double(expVal) {
-                        self?.isExpired = true
-                    }
+                    self?.isExpired = expVal > 0 && Date().timeIntervalSince1970 >= Double(expVal)
                     print("[hd] Activated OK")
 
                     let ok = UIAlertController(title: "Activated ✓", message: "License activated successfully", preferredStyle: .alert)
@@ -195,7 +223,14 @@ final class _XLM: ObservableObject {
                 var rq = URLRequest(url: url)
                 rq.httpMethod = "POST"
                 rq.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                rq.httpBody = try? JSONSerialization.data(withJSONObject: [_S.jToken: token])
+                let device = _DID.id
+                let ts = Int(Date().timeIntervalSince1970)
+                var body: [String: Any] = [
+                    _S.jKey: licenseKey, _S.jToken: token,
+                    _S.jDevice: device, _S.jTs: ts
+                ]
+                body[_S.jSig] = _SIG.sign(body)
+                rq.httpBody = try? JSONSerialization.data(withJSONObject: body)
                 rq.timeoutInterval = 10
                 Self.pinned.dataTask(with: rq) { _, _, _ in sem.signal() }.resume()
                 _ = sem.wait(timeout: .now() + 10)
@@ -301,5 +336,21 @@ final class _XPD: NSObject, URLSessionDelegate {
             return
         }
         completionHandler(.useCredential, URLCredential(trust: trust))
+    }
+}
+
+private extension _SIG {
+    static func verifyResponse(dk: String, exp: Int, key: String,
+                               ok: Bool, token: String, signature: String) -> Bool {
+        let raw = "{\"dk\":\"\(dk)\",\"exp\":\(exp),\"key\":\"\(key)\",\"ok\":\(ok ? "true" : "false"),\"token\":\"\(token)\"}"
+        let secret: [UInt8] = [
+            0xA3,0x7F,0x12,0xE8,0x5B,0xC4,0x91,0x0D,
+            0xF6,0x2A,0x48,0xBB,0x73,0xD5,0x1E,0x60
+        ]
+        let mac = HMAC<SHA256>.authenticationCode(
+            for: Data(raw.utf8), using: SymmetricKey(data: Data(secret))
+        )
+        let expected = Data(mac).prefix(8).map { String(format: "%02x", $0) }.joined()
+        return expected == signature.lowercased()
     }
 }

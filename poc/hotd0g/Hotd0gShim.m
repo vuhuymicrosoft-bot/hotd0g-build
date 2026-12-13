@@ -35,6 +35,8 @@
 #define PT_DENY_ATTACH 31
 #endif
 
+static BOOL SupportedPath(NSString *canonical);
+
 typedef int (*_pt_func)(int, pid_t, void *, int);
 
 #ifndef DEBUG
@@ -358,10 +360,50 @@ NSDictionary *hd_list(NSString *path) {
               @"skippedNames": @(skippedNames), @"errnoValue": @0, @"entries": out };
 }
 
+static BOOL HDPathUnderMobileRoot(const char *path) {
+    NSString *root = NormalizedPrivatePath(_MR());
+    const char *r = root.fileSystemRepresentation;
+    size_t n = r ? strlen(r) : 0;
+    return r && path && strncmp(path, r, n) == 0 && (path[n] == 0 || path[n] == '/');
+}
+
+static int HDOpenParent(NSString *canonical, NSString **leafOut) {
+    NSString *parent = canonical.stringByDeletingLastPathComponent;
+    NSString *leaf = canonical.lastPathComponent;
+    const char *p = parent.fileSystemRepresentation;
+    int fd = p ? open(p, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW) : -1;
+    if (fd < 0) return -1;
+
+    char actual[PATH_MAX] = {0};
+    if (fcntl(fd, F_GETPATH, actual) != 0 || !HDPathUnderMobileRoot(actual)) {
+        int e = errno ? errno : EPERM;
+        close(fd);
+        errno = e;
+        return -1;
+    }
+    if (leafOut) *leafOut = leaf;
+    return fd;
+}
+
+static BOOL HDVerifyOpenedPath(int fd) {
+    char actual[PATH_MAX] = {0};
+    return fcntl(fd, F_GETPATH, actual) == 0 && HDPathUnderMobileRoot(actual);
+}
+
 NSDictionary *hd_read(NSString *path, unsigned long long offset, unsigned long long maxBytes) {
-    const char *p = path.fileSystemRepresentation;
-    int fd = p ? open(p, O_RDONLY) : -1;
-    if (fd < 0) return @{ @"ok": @NO, @"errnoValue": @(p ? errno : EINVAL), @"size": @0 };
+    NSString *canonical = NormalizedPrivatePath(path);
+    if (!SupportedPath(canonical))
+        return @{ @"ok": @NO, @"error": @"path outside /private/var/mobile", @"size": @0 };
+    NSString *leaf = nil;
+    int parentFD = HDOpenParent(canonical, &leaf);
+    int fd = parentFD >= 0 ? openat(parentFD, leaf.fileSystemRepresentation,
+                                    O_RDONLY | O_CLOEXEC | O_NOFOLLOW) : -1;
+    if (parentFD >= 0) close(parentFD);
+    if (fd < 0 || !HDVerifyOpenedPath(fd)) {
+        int e = fd < 0 ? errno : EPERM;
+        if (fd >= 0) close(fd);
+        return @{ @"ok": @NO, @"errnoValue": @(e), @"size": @0 };
+    }
     struct stat st;
     unsigned long long size = (fstat(fd, &st) == 0) ? (unsigned long long)st.st_size : 0;
     if (offset && lseek(fd, (off_t)offset, SEEK_SET) < 0) {
@@ -2112,9 +2154,17 @@ NSDictionary *hd_write(NSString *path, NSData *data) {
         return @{ @"ok": @NO, @"stage": @"grant-parent",
                   @"error": pg[@"error"] ?: @"parent not granted" };
 
-    int fd = open(canonical.fileSystemRepresentation,
-                  O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    NSString *leaf = nil;
+    int parentFD = HDOpenParent(canonical, &leaf);
+    if (parentFD < 0) return IOFailure(@"open parent", canonical, errno);
+    int fd = openat(parentFD, leaf.fileSystemRepresentation,
+                    O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
+    close(parentFD);
     if (fd < 0) return IOFailure(@"open", canonical, errno);
+    if (!HDVerifyOpenedPath(fd)) {
+        close(fd);
+        return IOFailure(@"path verification", canonical, EPERM);
+    }
     const uint8_t *bytes = data.bytes;
     NSUInteger written = 0;
     while (written < data.length) {
