@@ -1,268 +1,39 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>hotd0g license server</title>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>hotd0g / control plane</title>
 <style>
-  :root {
-    --bg: #0e0f12;
-    --panel: #17191f;
-    --line: #262a33;
-    --text: #e7e9ee;
-    --muted: #8b93a3;
-    --accent: #ff8a3d;
-    --good: #3ecf8e;
-    --bad: #ff5d5d;
-    --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
-  }
-  @media (prefers-color-scheme: light) {
-    :root {
-      --bg: #f5f6f8;
-      --panel: #ffffff;
-      --line: #e2e5ea;
-      --text: #17191f;
-      --muted: #667085;
-      --accent: #d9651f;
-    }
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    background: var(--bg);
-    color: var(--text);
-    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  }
-  main { max-width: 980px; margin: 0 auto; padding: 32px 20px 80px; }
-  h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.01em; }
-  h1 span { color: var(--muted); font-weight: 400; }
-  .sub { color: var(--muted); margin: 0 0 24px; font-size: 14px; }
-  .card {
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    padding: 16px;
-    margin-bottom: 16px;
-  }
-  label { color: var(--muted); font-size: 13px; display: block; margin-bottom: 6px; }
-  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
-  .row > label { margin: 0; }
-  input {
-    background: var(--bg);
-    color: var(--text);
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    padding: 8px 10px;
-    font: inherit;
-    min-width: 0;
-  }
-  input[type="number"] { width: 80px; }
-  #token { flex: 1 1 320px; font-family: var(--mono); }
-  button {
-    background: var(--bg);
-    color: var(--text);
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    padding: 8px 14px;
-    font: inherit;
-    cursor: pointer;
-  }
-  button:hover { border-color: var(--muted); }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #16120e; font-weight: 600; }
-  button.danger { color: var(--bad); }
-  button.small { padding: 4px 9px; font-size: 12px; }
-  .hint { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
-  table { width: 100%; border-collapse: collapse; }
-  th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
-  tr:last-child td { border-bottom: 0; }
-  .key { font-family: var(--mono); font-size: 13px; cursor: pointer; }
-  .key:hover { color: var(--accent); }
-  .pill { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
-  .pill.on { color: var(--good); border-color: color-mix(in srgb, var(--good) 40%, transparent); }
-  .pill.off { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
-  .devices { color: var(--muted); font-size: 12px; margin-top: 4px; }
-  .devices code { font-family: var(--mono); }
-  #status { color: var(--muted); font-size: 13px; min-height: 20px; }
-  #new-keys { margin-top: 12px; display: none; }
-  #new-keys.on { display: block; }
-  #new-keys .key { margin: 4px 0; }
-  .empty { color: var(--muted); padding: 12px 8px; }
-  .wrap { overflow-x: auto; }
-</style>
-</head>
-<body>
-<main>
-  <h1>hotd0g <span>license server</span></h1>
-  <p class="sub">Issue keys, watch devices, revoke access. Keys are checked by the app against this server.</p>
-
-  <section class="card">
-    <label for="token">Admin token</label>
-    <div class="row">
-      <input id="token" type="password" placeholder="paste the token printed by license_server.py" autocomplete="off">
-      <button id="save" class="primary">Save</button>
-    </div>
-    <p class="hint">Kept in this browser's localStorage and sent as <code>X-Admin-Token</code>.</p>
-  </section>
-
-  <section class="card">
-    <div class="row">
-      <label>Count <input id="count" type="number" value="1" min="1" max="100"></label>
-      <label>Devices per key <input id="devices" type="number" value="3" min="1" max="20"></label>
-      <button id="generate" class="primary">Generate keys</button>
-      <button id="refresh">Refresh</button>
-    </div>
-    <div id="new-keys"></div>
-  </section>
-
-  <section class="card">
-    <div class="wrap">
-      <table>
-        <thead>
-          <tr><th>Key</th><th>Created</th><th>Devices</th><th>Status</th><th></th></tr>
-        </thead>
-        <tbody id="keys">
-          <tr><td colspan="5" class="empty">Save the admin token to load keys.</td></tr>
-        </tbody>
-      </table>
-    </div>
-  </section>
-
-  <p id="status"></p>
-</main>
-
-<script>
-const tokenInput = document.getElementById('token');
-const statusEl = document.getElementById('status');
-const keysBody = document.getElementById('keys');
-const newKeys = document.getElementById('new-keys');
-
-tokenInput.value = localStorage.getItem('hotd0gAdminToken') || '';
-
-function setStatus(text, bad) {
-  statusEl.textContent = text || '';
-  statusEl.style.color = bad ? 'var(--bad)' : '';
-}
-
-function esc(s) {
-  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-}
-
-async function api(path, method = 'GET', body = null) {
-  const headers = { 'X-Admin-Token': tokenInput.value };
-  if (body) headers['Content-Type'] = 'application/json';
-  const res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : null });
-  const data = await res.json().catch(() => ({ ok: false, error: 'HTTP ' + res.status }));
-  if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
-  return data;
-}
-
-function deviceLine(d) {
-  return `<code>${esc(d.device.slice(0, 8))}…</code> ${esc(d.app_version || '?')} · last seen ${esc(d.last_seen)}`;
-}
-
-function renderKeys(keys) {
-  if (!keys.length) {
-    keysBody.innerHTML = '<tr><td colspan="5" class="empty">No keys yet — generate some.</td></tr>';
-    return;
-  }
-  keysBody.innerHTML = keys.map(k => {
-    const devices = k.devices.length;
-    const details = k.devices.map(deviceLine).join('<br>');
-    const status = k.revoked
-      ? '<span class="pill off">revoked</span>'
-      : '<span class="pill on">active</span>';
-    return `<tr>
-      <td><span class="key" data-copy="${esc(k.key)}" title="Click to copy">${esc(k.key)}</span></td>
-      <td>${esc(k.created_at)}</td>
-      <td>${devices} / ${esc(k.max_devices)}<div class="devices">${details}</div></td>
-      <td>${status}</td>
-      <td style="white-space:nowrap">
-        <button class="small" data-revoke="${esc(k.key)}" data-state="${k.revoked ? '0' : '1'}">${k.revoked ? 'Restore' : 'Revoke'}</button>
-        <button class="small danger" data-delete="${esc(k.key)}">Delete</button>
-      </td>
-    </tr>`;
-  }).join('');
-}
-
-async function load() {
-  if (!tokenInput.value) {
-    keysBody.innerHTML = '<tr><td colspan="5" class="empty">Save the admin token to load keys.</td></tr>';
-    setStatus('Enter the admin token.');
-    return;
-  }
-  try {
-    const data = await api('/api/admin/keys');
-    renderKeys(data.keys);
-    setStatus(`Loaded ${data.keys.length} key(s) · ${new Date().toLocaleTimeString()}`);
-  } catch (e) {
-    setStatus(e.message, true);
-  }
-}
-
-async function generate() {
-  try {
-    const count = Number(document.getElementById('count').value) || 1;
-    const maxDevices = Number(document.getElementById('devices').value) || 3;
-    const data = await api('/api/admin/keys', 'POST', { count, max_devices: maxDevices });
-    newKeys.classList.add('on');
-    newKeys.innerHTML = '<label>New keys — click to copy</label>' +
-      data.keys.map(k => `<div class="key" data-copy="${esc(k)}">${esc(k)}</div>`).join('');
-    setStatus(`Generated ${data.keys.length} key(s).`);
-    await load();
-  } catch (e) {
-    setStatus(e.message, true);
-  }
-}
-
-document.getElementById('save').addEventListener('click', () => {
-  localStorage.setItem('hotd0gAdminToken', tokenInput.value);
-  newKeys.classList.remove('on');
-  load();
-});
-
-document.getElementById('generate').addEventListener('click', generate);
-document.getElementById('refresh').addEventListener('click', load);
-
-document.addEventListener('click', async (ev) => {
-  const copy = ev.target.closest('[data-copy]');
-  if (copy) {
-    try {
-      await navigator.clipboard.writeText(copy.dataset.copy);
-      setStatus('Copied ' + copy.dataset.copy);
-    } catch {
-      setStatus('Copy failed — select the text manually.', true);
-    }
-    return;
-  }
-
-  const revoke = ev.target.closest('[data-revoke]');
-  if (revoke) {
-    try {
-      await api('/api/admin/revoke', 'POST', {
-        key: revoke.dataset.revoke,
-        revoked: revoke.dataset.state === '1'
-      });
-      await load();
-    } catch (e) {
-      setStatus(e.message, true);
-    }
-    return;
-  }
-
-  const del = ev.target.closest('[data-delete]');
-  if (del) {
-    if (!confirm('Delete ' + del.dataset.delete + ' and its activations?')) return;
-    try {
-      await api('/api/admin/delete', 'POST', { key: del.dataset.delete });
-      await load();
-    } catch (e) {
-      setStatus(e.message, true);
-    }
-  }
-});
-
-if (tokenInput.value) load();
-</script>
-</body>
-</html>
+:root{color-scheme:dark;--bg:#090b10;--panel:#11151d;--panel2:#171d27;--line:#273140;--text:#f4f7fb;--muted:#8d9aaa;--accent:#f59e0b;--good:#35d399;--bad:#fb7185;--shadow:0 18px 60px #0006}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 80% -10%,#25334d 0,#090b10 42%);color:var(--text);font:14px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}main{width:min(1180px,100%);margin:auto;padding:28px 20px 80px}.top{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;margin-bottom:26px}h1{font-size:28px;letter-spacing:-.04em;margin:0}h1 span{color:var(--accent)}.sub{color:var(--muted);margin:5px 0 0}.badge{border:1px solid #2d3949;border-radius:999px;padding:6px 11px;color:var(--muted);font-size:12px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-bottom:14px}.card{background:linear-gradient(145deg,#151b25,#0f131a);border:1px solid var(--line);border-radius:16px;padding:18px;box-shadow:var(--shadow)}.wide{grid-column:1/-1}.metric{font-size:30px;font-weight:750;margin-top:4px}.label,th{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.09em}.hint{color:var(--muted);font-size:12px;margin:8px 0 0}.row{display:flex;flex-wrap:wrap;align-items:end;gap:10px}label{display:grid;gap:6px;color:var(--muted);font-size:12px}input{background:#0b0f15;color:var(--text);border:1px solid var(--line);border-radius:9px;padding:10px 11px;font:inherit;min-width:0}#token{flex:1 1 360px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}input[type=number]{width:92px}button{border:1px solid var(--line);background:#121923;color:var(--text);border-radius:9px;padding:10px 13px;font:inherit;cursor:pointer}button:hover{border-color:#718096;transform:translateY(-1px)}button.primary{background:var(--accent);border-color:var(--accent);color:#1b1202;font-weight:700}button.danger{color:var(--bad)}button.small{padding:5px 8px;font-size:12px}.actions{display:flex;gap:8px;align-items:center}.wrap{overflow:auto}table{width:100%;border-collapse:collapse;min-width:720px}th,td{text-align:left;padding:13px 10px;border-bottom:1px solid var(--line);vertical-align:top}th{font-weight:650}tr:last-child td{border-bottom:0}.key,code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}.key{color:#fbd38d;cursor:pointer}.key:hover{color:#fff}.devices{color:var(--muted);font-size:12px;margin-top:6px}.pill{display:inline-flex;border:1px solid var(--line);border-radius:999px;padding:3px 8px;font-size:11px}.on{color:var(--good);border-color:#35d39966}.off{color:var(--bad);border-color:#fb718566}.empty{color:var(--muted);padding:22px 10px}#status{color:var(--muted);min-height:22px;margin:14px 2px}.new{display:none;margin-top:14px;padding:12px;background:#0b1017;border:1px dashed #405169;border-radius:10px}.new.on{display:block}.new .key{display:block;margin:5px 0}.section-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}.section-head h2{font-size:16px;margin:0}@media(max-width:700px){.grid{grid-template-columns:1fr}.top{display:block}.badge{display:inline-block;margin-top:14px}}
+</style></head>
+<body><main>
+<header class="top"><div><h1>hotd0g <span>/ control plane</span></h1><p class="sub">License issuance, device activation, and revocation.</p></div><div class="badge">ADMIN CONSOLE</div></header>
+<section class="grid">
+  <div class="card"><div class="label">Keys</div><div class="metric" id="metric-keys">—</div><div class="hint">issued licenses</div></div>
+  <div class="card"><div class="label">Active devices</div><div class="metric" id="metric-devices">—</div><div class="hint">current activations</div></div>
+  <div class="card"><div class="label">Revoked</div><div class="metric" id="metric-revoked">—</div><div class="hint">blocked keys</div></div>
+  <div class="card wide">
+    <div class="section-head"><h2>Admin session</h2><span class="label">X-Admin-Token</span></div>
+    <div class="row"><input id="token" type="password" placeholder="paste admin token" autocomplete="off"><button id="save" class="primary">Connect</button><button id="clear">Clear</button></div>
+    <p class="hint">Token is stored only in this browser's localStorage.</p>
+  </div>
+  <div class="card wide">
+    <div class="section-head"><h2>Issue licenses</h2><div class="actions"><button id="refresh">Refresh</button><button id="generate" class="primary">Generate keys</button></div></div>
+    <div class="row"><label>Count<input id="count" type="number" value="1" min="1" max="100"></label><label>Devices per key<input id="devices" type="number" value="3" min="1" max="20"></label></div>
+    <div id="new-keys" class="new"></div>
+  </div>
+  <div class="card wide"><div class="section-head"><h2>License inventory</h2><span class="label" id="updated">Not connected</span></div><div class="wrap"><table><thead><tr><th>Key</th><th>Created</th><th>Devices</th><th>Status</th><th>Actions</th></tr></thead><tbody id="keys"><tr><td colspan="5" class="empty">Connect with the admin token to load licenses.</td></tr></tbody></table></div></div>
+</section><p id="status"></p>
+</main><script>
+const $=id=>document.getElementById(id), token=$('token'), keys=$('keys'), status=$('status'), fresh=$('new-keys');
+token.value=localStorage.getItem('hotd0gAdminToken')||'';
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function msg(s,bad=false){status.textContent=s||'';status.style.color=bad?'var(--bad)':''}
+async function api(path,method='GET',body){const h={'X-Admin-Token':token.value};if(body)h['Content-Type']='application/json';const r=await fetch(path,{method,headers:h,body:body?JSON.stringify(body):null});const d=await r.json().catch(()=>({ok:false,error:'HTTP '+r.status}));if(!r.ok||!d.ok)throw Error(d.error||'HTTP '+r.status);return d}
+function render(list){$('metric-keys').textContent=list.length;$('metric-devices').textContent=list.reduce((n,k)=>n+k.devices.length,0);$('metric-revoked').textContent=list.filter(k=>k.revoked).length;if(!list.length){keys.innerHTML='<tr><td colspan="5" class="empty">No licenses issued.</td></tr>';return}keys.innerHTML=list.map(k=>{let d=k.devices.length;let detail=k.devices.map(x=>`<code>${esc(x.device.slice(0,8))}…</code> · ${esc(x.app_version||'?')} · ${esc(x.last_seen)}`).join('<br>');return `<tr><td><span class="key" data-copy="${esc(k.key)}">${esc(k.key)}</span></td><td>${esc(k.created_at)}</td><td>${d} / ${esc(k.max_devices)}<div class="devices">${detail||'—'}</div></td><td><span class="pill ${k.revoked?'off':'on'}">${k.revoked?'revoked':'active'}</span></td><td class="actions"><button class="small" data-revoke="${esc(k.key)}" data-state="${k.revoked?'0':'1'}">${k.revoked?'Restore':'Revoke'}</button><button class="small danger" data-delete="${esc(k.key)}">Delete</button></td></tr>`}).join('')}
+async function load(){if(!token.value){msg('Enter the admin token.');return}try{let d=await api('/api/admin/keys');render(d.keys);$('updated').textContent='Updated '+new Date().toLocaleTimeString();msg(`Loaded ${d.keys.length} license(s).`)}catch(e){msg(e.message,true)}}
+async function generate(){try{let d=await api('/api/admin/keys','POST',{count:Number($('count').value)||1,max_devices:Number($('devices').value)||3});fresh.classList.add('on');fresh.innerHTML='<div class="label">New keys · click to copy</div>'+d.keys.map(k=>`<div class="key" data-copy="${esc(k)}">${esc(k)}</div>`).join('');msg(`Generated ${d.keys.length} key(s).`);await load()}catch(e){msg(e.message,true)}}
+$('save').onclick=()=>{localStorage.setItem('hotd0gAdminToken',token.value);load()};$('clear').onclick=()=>{localStorage.removeItem('hotd0gAdminToken');token.value='';keys.innerHTML='<tr><td colspan="5" class="empty">Connect with the admin token to load licenses.</td></tr>';msg('Session cleared.')};$('refresh').onclick=load;$('generate').onclick=generate;
+document.onclick=async e=>{let c=e.target.closest('[data-copy]');if(c){try{await navigator.clipboard.writeText(c.dataset.copy);msg('Copied '+c.dataset.copy)}catch{msg('Copy failed.',true)}return}let r=e.target.closest('[data-revoke]');if(r){try{await api('/api/admin/revoke','POST',{key:r.dataset.revoke,revoked:r.dataset.state==='1'});await load()}catch(x){msg(x.message,true)}return}let d=e.target.closest('[data-delete]');if(d&&confirm('Delete '+d.dataset.delete+' and all activations?')){try{await api('/api/admin/delete','POST',{key:d.dataset.delete});await load()}catch(x){msg(x.message,true)}}};if(token.value)load();
+</script></body></html>
