@@ -35,6 +35,51 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             build | tee xcodebuild.log
 
+      - name: Strip Swift metadata from binary
+        if: matrix.configuration == 'Release'
+        run: |
+          BIN="build/Build/Products/Release-iphoneos/hotd0g.app/hotd0g"
+          echo "=== Before strip ==="
+          otool -l "$BIN" | grep -A2 '__swift5' || true
+          # Zero out Swift reflection strings section (type names)
+          python3 - "$BIN" <<'PYEOF'
+          import sys, struct, os
+          path = sys.argv[1]
+          with open(path, 'rb') as f: data = bytearray(f.read())
+          # Parse Mach-O 64
+          magic = struct.unpack_from('<I', data, 0)[0]
+          if magic != 0xFEEDFACF:
+              print(f"Not MachO64: {magic:#x}"); sys.exit(0)
+          ncmds = struct.unpack_from('<I', data, 16)[0]
+          off = 32  # sizeof(mach_header_64)
+          zeroed = []
+          for _ in range(ncmds):
+              cmd, cmdsize = struct.unpack_from('<II', data, off)
+              if cmd == 0x19:  # LC_SEGMENT_64
+                  segname = data[off+8:off+24].split(b'\0')[0].decode()
+                  nsects = struct.unpack_from('<I', data, off+64)[0]
+                  sect_off = off + 72
+                  for s in range(nsects):
+                      sname = data[sect_off:sect_off+16].split(b'\0')[0].decode()
+                      soff = struct.unpack_from('<I', data, sect_off+48)[0]
+                      ssize = struct.unpack_from('<Q', data, sect_off+40)[0]
+                      if sname in ('__swift5_reflstr', '__swift5_types', '__swift5_assocty',
+                                   '__swift5_fieldmd', '__swift5_builtin', '__swift5_capture',
+                                   '__swift5_typeref', '__swift5_protos', '__swift5_proto'):
+                          if soff > 0 and ssize > 0 and soff + ssize <= len(data):
+                              data[soff:soff+ssize] = b'\x00' * ssize
+                              zeroed.append(f"{sname}({ssize}B)")
+                      sect_off += 80
+              off += cmdsize
+          if zeroed:
+              with open(path, 'wb') as f: f.write(data)
+              print(f"Zeroed: {', '.join(zeroed)}")
+          else:
+              print("No swift5 sections found to zero")
+          PYEOF
+          echo "=== After strip ==="
+          otool -l "$BIN" | grep -A2 '__swift5' || true
+
       - name: Package unsigned IPA
         run: |
           APP="build/Build/Products/${{ matrix.configuration }}-iphoneos/hotd0g.app"

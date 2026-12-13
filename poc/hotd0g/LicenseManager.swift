@@ -19,7 +19,7 @@ final class _XLM: ObservableObject {
     private init() {
         _AD.engage()
         _IC.snapshot()
-        _ = _Decoy.validate("", salt: Int(arc4random()))
+        _ = _Decoy.validate("", salt: _Noise.sum)
 
         let d = UserDefaults.standard
         serverURL = d.string(forKey: _S.kServer) ?? ""
