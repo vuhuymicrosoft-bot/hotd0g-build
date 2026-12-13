@@ -20,6 +20,18 @@ struct _XV: View {
 
     private var mainView: some View {
         VStack(spacing: 20) {
+            HStack {
+                Spacer()
+                Button {
+                    store.deactivate()
+                } label: {
+                    Image(systemName: "arrow.counterclockwise.circle")
+                        .font(.title3)
+                        .foregroundColor(.secondary)
+                }
+                .padding()
+            }
+
             Spacer()
 
             if store.isExpired {
