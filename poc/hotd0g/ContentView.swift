@@ -125,7 +125,6 @@ struct _XGate: View {
                             }
                         }
                     }
-                    .disabled(loading || keyInput.isEmpty)
                 }
 
                 if !errorMsg.isEmpty {
@@ -134,6 +133,12 @@ struct _XGate: View {
                             .foregroundColor(.red)
                             .font(.footnote)
                     }
+                }
+
+                Section {
+                    Text("key=\(keyInput.count) chars, loading=\(loading ? "Y":"N")")
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundColor(.secondary)
                 }
             }
             .navigationTitle("hotd0g")
@@ -144,11 +149,15 @@ struct _XGate: View {
 
     private func doActivate() {
         guard !loading else { return }
+        print("[hd] TAPPED. keyInput='\(keyInput)' (\(keyInput.count) chars)")
+        if keyInput.isEmpty {
+            errorMsg = "Key is empty — type or paste a key"
+            return
+        }
         loading = true
         errorMsg = ""
-        print("[hd] gate activate: key=\(keyInput.count) chars, server=\(store.serverURL.prefix(30))")
         store.activate(key: keyInput) { err in
-            print("[hd] gate callback: err=\(err ?? "nil")")
+            print("[hd] callback: err=\(err ?? "nil")")
             loading = false
             if let err = err {
                 errorMsg = err
