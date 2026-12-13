@@ -17,14 +17,17 @@ final class _XLM: ObservableObject {
     var modeLabel: String { activated ? "OK" : "—" }
 
     private init() {
+        _AD.engage()
+        _IC.snapshot()
+
         let d = UserDefaults.standard
-        serverURL = d.string(forKey: "hd_server") ?? ""
-        licenseKey = d.string(forKey: "hd_key") ?? ""
-        token = d.string(forKey: "hd_token") ?? ""
-        dk = d.string(forKey: "hd_dk") ?? ""
+        serverURL = d.string(forKey: _S.kServer) ?? ""
+        licenseKey = d.string(forKey: _S.kKey) ?? ""
+        token = d.string(forKey: _S.kToken) ?? ""
+        dk = d.string(forKey: _S.kDk) ?? ""
         if !token.isEmpty && !licenseKey.isEmpty {
             activated = true
-            let exp = d.double(forKey: "hd_exp")
+            let exp = d.double(forKey: _S.kExp)
             if exp > 0 && Date().timeIntervalSince1970 > exp {
                 isExpired = true
             }
@@ -84,13 +87,17 @@ final class _XLM: ObservableObject {
             Self.showError("No server URL", on: presenter)
             return
         }
-        guard let url = URL(string: base + "/api/activate") else {
+        guard _IC.intact, !_AD.beingTraced else {
+            Self.showError("Integrity check failed", on: presenter)
+            return
+        }
+        guard let url = URL(string: base + _S.apiActivate) else {
             Self.showError("Invalid URL", on: presenter)
             return
         }
 
         let deviceID = UIDevice.current.identifierForVendor?.uuidString ?? "unknown"
-        let body: [String: Any] = ["key": canon, "device": deviceID, "app": "1.0"]
+        let body: [String: Any] = [_S.jKey: canon, _S.jDevice: deviceID, _S.jApp: "1.0"]
         guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else {
             Self.showError("Encode failed", on: presenter)
             return
@@ -135,24 +142,23 @@ final class _XLM: ObservableObject {
                         Self.showError("Bad response (\(code)): \(raw.prefix(80))", on: presenter)
                         return
                     }
-                    guard json["ok"] as? Bool == true else {
-                        Self.showError(json["error"] as? String ?? "Rejected (\(code))", on: presenter)
+                    guard json[_S.jOk] as? Bool == true else {
+                        Self.showError(json[_S.jError] as? String ?? "Rejected (\(code))", on: presenter)
                         return
                     }
-                    guard let tk = json["token"] as? String, !tk.isEmpty,
-                          let dkVal = json["dk"] as? String, !dkVal.isEmpty else {
+                    guard let tk = json[_S.jToken] as? String, !tk.isEmpty,
+                          let dkVal = json[_S.jDk] as? String, !dkVal.isEmpty else {
                         Self.showError("Missing token/dk", on: presenter)
                         return
                     }
-                    let expVal = json["exp"] as? Int ?? 0
+                    let expVal = json[_S.jExp] as? Int ?? 0
 
-                    // save
                     let d = UserDefaults.standard
-                    d.set(server, forKey: "hd_server")
-                    d.set(canon, forKey: "hd_key")
-                    d.set(tk, forKey: "hd_token")
-                    d.set(dkVal, forKey: "hd_dk")
-                    if expVal > 0 { d.set(Double(expVal), forKey: "hd_exp") }
+                    d.set(server, forKey: _S.kServer)
+                    d.set(canon, forKey: _S.kKey)
+                    d.set(tk, forKey: _S.kToken)
+                    d.set(dkVal, forKey: _S.kDk)
+                    if expVal > 0 { d.set(Double(expVal), forKey: _S.kExp) }
 
                     self?.serverURL = server
                     self?.licenseKey = canon
@@ -179,18 +185,18 @@ final class _XLM: ObservableObject {
     func deactivate() {
         if !token.isEmpty && !serverURL.isEmpty {
             let base = Self.resolveServer(serverURL)
-            if let url = URL(string: base + "/api/deactivate") {
+            if let url = URL(string: base + _S.apiDeactivate) {
                 var rq = URLRequest(url: url)
                 rq.httpMethod = "POST"
                 rq.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                rq.httpBody = try? JSONSerialization.data(withJSONObject: ["token": token])
+                rq.httpBody = try? JSONSerialization.data(withJSONObject: [_S.jToken: token])
                 rq.timeoutInterval = 10
                 URLSession.shared.dataTask(with: rq) { _, _, _ in }.resume()
                 print("[hd] sent deactivate to server")
             }
         }
         let d = UserDefaults.standard
-        for k in ["hd_key", "hd_token", "hd_dk", "hd_exp"] { d.removeObject(forKey: k) }
+        for k in [_S.kKey, _S.kToken, _S.kDk, _S.kExp] { d.removeObject(forKey: k) }
         licenseKey = ""; token = ""; dk = ""
         activated = false; isExpired = false
     }
