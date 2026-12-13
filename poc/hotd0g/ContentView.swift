@@ -5,8 +5,6 @@ import UIKit
 struct _XV: View {
     @State private var running = false
     @State private var runResult = ""
-    @State private var executionTask: Task<Void, Never>?
-    @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var licenseManager = _XLM.shared
 
     private var canRun: Bool { licenseManager.activated && !licenseManager.isExpired }
@@ -34,10 +32,9 @@ struct _XV: View {
                 Button {
                     running = true
                     runResult = ""
-                    executionTask = Task {
+                    Task {
                         runResult = await replacePayload()
                         running = false
-                        executionTask = nil
                     }
                 } label: {
                     HStack(spacing: 12) {
@@ -88,13 +85,6 @@ struct _XV: View {
             }
 
             Spacer()
-        }
-        .onChange(of: scenePhase) { phase in
-            guard phase != .active else { return }
-            executionTask?.cancel()
-            executionTask = nil
-            running = false
-            runResult = ""
         }
     }
 
