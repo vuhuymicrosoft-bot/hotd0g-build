@@ -1,19 +1,7 @@
 #!/usr/bin/env python3
-"""Small demo license server for hotd0g.
-
-The demo protocol is deliberately simple. The app sends a key and device ID
-to /api/activate. The server returns a token, payload key, and expiry.
-"""
-
+"""hotd0g license service; compatible with the current iOS client."""
 from __future__ import annotations
-
-import argparse
-import hashlib
-import hmac
-import json
-import secrets
-import sqlite3
-import time
+import argparse, hashlib, hmac, json, secrets, sqlite3, threading, time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -24,383 +12,302 @@ CONFIG_PATH = ROOT / "config.json"
 DB_PATH = ROOT / "license.db"
 ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 DEFAULT_PAYLOAD_KEY = "810385985e6fb4a62dcb50e21e2b9fc70fbb74fff62014c7228b4e741e2b9189"
-CONFIG: dict[str, str | int] = {}
 APP_SIGNING_KEY = bytes([0xA3,0x7F,0x12,0xE8,0x5B,0xC4,0x91,0x0D,0xF6,0x2A,0x48,0xBB,0x73,0xD5,0x1E,0x60])
+CONFIG: dict[str, str | int] = {}
+RATE_WINDOW, RATE_MAX, MAX_BODY, CLOCK_SKEW, LICENSE_DAYS = 60.0, 10, 64 * 1024, 300, 7
+RATE_LIMIT: dict[str, list[float]] = {}
+RATE_LOCK = threading.Lock()
 
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def load_config() -> dict:
+def load_config() -> dict[str, str | int]:
     if CONFIG_PATH.exists():
-        return json.loads(CONFIG_PATH.read_text())
-    config = {
-        "admin_token": secrets.token_urlsafe(24),
-        "hmac_secret": secrets.token_hex(32),
-        "payload_key": DEFAULT_PAYLOAD_KEY,
-        "max_devices": 3,
-    }
-    CONFIG_PATH.write_text(json.dumps(config, indent=2) + "\n")
-    CONFIG_PATH.chmod(0o600)
+        config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    else:
+        config = {"admin_token": secrets.token_urlsafe(32), "hmac_secret": secrets.token_hex(32),
+                  "payload_key": DEFAULT_PAYLOAD_KEY, "max_devices": 3}
+        CONFIG_PATH.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+        CONFIG_PATH.chmod(0o600)
+    for field in ("admin_token", "hmac_secret", "payload_key", "max_devices"):
+        if field not in config:
+            raise RuntimeError(f"missing config field: {field}")
+    try:
+        payload_key = bytes.fromhex(str(config["payload_key"]))
+    except ValueError as exc:
+        raise RuntimeError("payload_key must be hexadecimal") from exc
+    if len(payload_key) != 32:
+        raise RuntimeError("payload_key must be exactly 32 bytes")
     return config
 
 
 def database() -> sqlite3.Connection:
-    connection = sqlite3.connect(DB_PATH, timeout=15)
-    connection.row_factory = sqlite3.Row
-    return connection
+    db = sqlite3.connect(DB_PATH, timeout=15, isolation_level=None)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA busy_timeout=15000")
+    db.execute("PRAGMA foreign_keys=ON")
+    return db
 
 
 def initialize_database() -> None:
-    connection = database()
+    db = database()
     try:
-        connection.executescript(
-            """
+        db.executescript("""
             CREATE TABLE IF NOT EXISTS keys (
-                key TEXT PRIMARY KEY,
-                created_at TEXT NOT NULL,
-                revoked INTEGER NOT NULL DEFAULT 0,
-                max_devices INTEGER NOT NULL DEFAULT 3
+                key TEXT PRIMARY KEY, created_at TEXT NOT NULL,
+                revoked INTEGER NOT NULL DEFAULT 0, max_devices INTEGER NOT NULL DEFAULT 3
             );
             CREATE TABLE IF NOT EXISTS activations (
-                key TEXT NOT NULL,
-                device TEXT NOT NULL,
-                token TEXT NOT NULL UNIQUE,
-                activated_at TEXT NOT NULL,
-                last_seen TEXT NOT NULL,
-                app_version TEXT,
-                PRIMARY KEY (key, device)
+                key TEXT NOT NULL, device TEXT NOT NULL, token TEXT NOT NULL UNIQUE,
+                activated_at TEXT NOT NULL, last_seen TEXT NOT NULL, app_version TEXT,
+                PRIMARY KEY (key, device), FOREIGN KEY (key) REFERENCES keys(key) ON DELETE CASCADE
             );
-            """
-        )
-        connection.commit()
+        """)
     finally:
-        connection.close()
+        db.close()
 
 
 def canonical_key(raw: str) -> str | None:
-    value = "".join(char for char in raw.upper() if char.isascii() and char.isalnum())
+    value = "".join(c for c in raw.upper() if c.isascii() and c.isalnum())
     if value.startswith("HOTD0G"):
         value = value[6:]
     value = value.replace("O", "0").replace("I", "1").replace("L", "1").replace("U", "V")
-    if len(value) != 16 or any(char not in ALPHABET for char in value):
+    if len(value) != 16 or any(c not in ALPHABET for c in value):
         return None
     return f"HOTD0G-{value[:8]}-{value[8:]}"
 
 
 def make_key() -> str:
     serial = "".join(secrets.choice(ALPHABET) for _ in range(8))
-    digest = hmac.new(
-        str(CONFIG["hmac_secret"]).encode(),
-        b"hotd0g|" + serial.encode(),
-        hashlib.sha256,
-    ).digest()
-    check = ""
+    digest = hmac.new(str(CONFIG["hmac_secret"]).encode(), b"hotd0g|" + serial.encode(), hashlib.sha256).digest()
     number = int.from_bytes(digest[:5], "big")
-    for _ in range(8):
-        check = ALPHABET[number & 31] + check
-        number >>= 5
+    check = "".join(ALPHABET[(number >> (5 * i)) & 31] for i in range(8))[::-1]
     return f"HOTD0G-{serial}-{check}"
-
-
-RATE_LIMIT: dict[str, list[float]] = {}
-RATE_WINDOW = 60
-RATE_MAX = 10
 
 
 def rate_ok(ip: str) -> bool:
     now = time.time()
-    hits = RATE_LIMIT.get(ip, [])
-    hits = [t for t in hits if now - t < RATE_WINDOW]
-    if len(hits) >= RATE_MAX:
-        RATE_LIMIT[ip] = hits
-        return False
-    hits.append(now)
-    RATE_LIMIT[ip] = hits
-    return True
+    with RATE_LOCK:
+        hits = [t for t in RATE_LIMIT.get(ip, []) if now - t < RATE_WINDOW]
+        if len(hits) >= RATE_MAX:
+            RATE_LIMIT[ip] = hits
+            return False
+        RATE_LIMIT[ip] = hits + [now]
+        return True
 
 
-def sign_response(payload: dict) -> str:
-    signed = {key: payload[key] for key in ("dk", "exp", "key", "ok", "token")
-              if key in payload}
-    raw = json.dumps(signed, sort_keys=True, separators=(",", ":"))
-    return hmac.new(APP_SIGNING_KEY, raw.encode(), hashlib.sha256).hexdigest()[:16]
+def signed_json(payload: dict) -> bytes:
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
 
 
-def verify_request_sig(body: dict, sig: str) -> bool:
-    raw = json.dumps(
-        {k: v for k, v in sorted(body.items()) if k != "sig"},
-        sort_keys=True, separators=(",", ":"),
-    )
-    expected = hmac.new(APP_SIGNING_KEY, raw.encode(), hashlib.sha256).hexdigest()[:16]
-    return hmac.compare_digest(expected, sig)
+def request_signature(body: dict) -> str:
+    unsigned = {k: v for k, v in body.items() if k != "sig"}
+    return hmac.new(APP_SIGNING_KEY, signed_json(unsigned), hashlib.sha256).hexdigest()[:16]
+
+
+def verify_request_sig(body: dict) -> bool:
+    supplied = str(body.get("sig", ""))
+    return bool(supplied) and hmac.compare_digest(request_signature(body), supplied)
+
+
+def response_signature(payload: dict) -> str:
+    fields = {k: payload[k] for k in ("dk", "exp", "key", "ok", "token") if k in payload}
+    return hmac.new(APP_SIGNING_KEY, signed_json(fields), hashlib.sha256).hexdigest()[:16]
+
+
+def parse_timestamp(body: dict) -> int | None:
+    try:
+        return int(body.get("ts", 0))
+    except (TypeError, ValueError):
+        return None
+
+
+def valid_device(value: object) -> str:
+    device = str(value or "").strip()
+    return device if device and len(device) <= 128 and not any(ord(c) < 0x20 for c in device) else ""
 
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
-    def log_message(self, format: str, *args: object) -> None:
-        print(f"{now_iso()} {self.address_string()} {format % args}", flush=True)
+    def log_message(self, fmt: str, *args: object) -> None:
+        print(f"{now_iso()} {self.client_address[0]} {fmt % args}", flush=True)
 
     def reply(self, status: int, payload: dict) -> None:
-        body = json.dumps(payload).encode()
+        body = json.dumps(payload, separators=(",", ":"), ensure_ascii=True).encode()
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(body)
 
     def read_json(self) -> dict | None:
         try:
-            size = int(self.headers.get("Content-Length", "0"))
-            body = json.loads(self.rfile.read(size))
-        except (ValueError, json.JSONDecodeError):
-            self.reply(400, {"ok": False, "error": "invalid JSON"})
-            return None
-        if not isinstance(body, dict):
-            self.reply(400, {"ok": False, "error": "JSON object required"})
-            return None
-        return body
+            length = int(self.headers.get("Content-Length", "-1"))
+        except ValueError:
+            self.reply(400, {"ok": False, "error": "invalid content length"}); return None
+        if length < 0 or length > MAX_BODY:
+            self.reply(413, {"ok": False, "error": "request too large"}); return None
+        try:
+            value = json.loads(self.rfile.read(length))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            self.reply(400, {"ok": False, "error": "invalid JSON"}); return None
+        if not isinstance(value, dict):
+            self.reply(400, {"ok": False, "error": "JSON object required"}); return None
+        return value
 
     def admin_ok(self) -> bool:
-        supplied = self.headers.get("X-Admin-Token", "")
-        if hmac.compare_digest(supplied, str(CONFIG["admin_token"])):
+        if hmac.compare_digest(self.headers.get("X-Admin-Token", ""), str(CONFIG["admin_token"])):
             return True
-        self.reply(401, {"ok": False, "error": "admin token required"})
-        return False
+        self.reply(401, {"ok": False, "error": "admin token required"}); return False
 
     def do_GET(self) -> None:
         path = urlparse(self.path).path
         if path == "/health":
             self.reply(200, {"ok": True, "service": "hotd0g-license", "time": now_iso()})
-            return
-        if path in ("/admin", "/admin/"):
+        elif path in ("/admin", "/admin/"):
             self.serve_admin()
-            return
-        if path == "/api/admin/keys":
-            if self.admin_ok():
-                self.list_keys()
-            return
-        self.reply(404, {"ok": False, "error": "not found"})
+        elif path == "/api/admin/keys" and self.admin_ok():
+            self.list_keys()
+        else:
+            self.reply(404, {"ok": False, "error": "not found"})
 
     def serve_admin(self) -> None:
-        admin_file = ROOT / "admin.html"
-        if not admin_file.exists():
-            self.reply(404, {"ok": False, "error": "admin.html not found"})
-            return
-        body = admin_file.read_bytes()
+        file = ROOT / "admin.html"
+        if not file.is_file():
+            self.reply(404, {"ok": False, "error": "admin.html not found"}); return
+        body = file.read_bytes()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers(); self.wfile.write(body)
 
     def do_POST(self) -> None:
-        path = urlparse(self.path).path
         body = self.read_json()
-        if body is None:
-            return
-        if path == "/api/activate":
-            self.activate(body)
-            return
-        if path == "/api/admin/keys":
-            if self.admin_ok():
-                self.create_keys(body)
-            return
-        if path == "/api/deactivate":
-            self.deactivate_device(body)
-            return
-        if path == "/api/admin/revoke":
-            if self.admin_ok():
-                self.revoke(body)
-            return
+        if body is None: return
+        path = urlparse(self.path).path
+        if path == "/api/activate": self.activate(body)
+        elif path == "/api/deactivate": self.deactivate_device(body)
+        elif path.startswith("/api/admin/") and self.admin_ok():
+            handlers = {"/api/admin/keys": self.create_keys, "/api/admin/revoke": self.revoke,
+                        "/api/admin/delete": self.delete_key}
+            handlers.get(path, self.not_found)(body)
+        else: self.not_found(body)
+
+    def not_found(self, _: dict) -> None:
         self.reply(404, {"ok": False, "error": "not found"})
 
     def activate(self, body: dict) -> None:
-        ip = self.client_address[0]
-        if not rate_ok(ip):
-            self.reply(429, {"ok": False, "error": "rate limit"})
-            return
+        if not rate_ok(self.client_address[0]):
+            self.reply(429, {"ok": False, "error": "rate limit"}); return
+        key, device, ts = canonical_key(str(body.get("key", ""))), valid_device(body.get("device")), parse_timestamp(body)
+        if key is None: self.reply(400, {"ok": False, "error": "invalid key"}); return
+        if not device: self.reply(400, {"ok": False, "error": "device is required"}); return
+        if ts is None: self.reply(400, {"ok": False, "error": "invalid timestamp"}); return
+        if abs(time.time() - ts) > CLOCK_SKEW: self.reply(400, {"ok": False, "error": "clock skew"}); return
+        if not verify_request_sig(body): self.reply(403, {"ok": False, "error": "bad signature"}); return
 
-        key = canonical_key(str(body.get("key", "")))
-        device = str(body.get("device", "")).strip()
+        db = database()
         try:
-            ts = int(body.get("ts", 0))
-        except (TypeError, ValueError):
-            self.reply(400, {"ok": False, "error": "invalid timestamp"})
-            return
-        sig = str(body.get("sig", ""))
-        if key is None:
-            self.reply(400, {"ok": False, "error": "invalid key"})
-            return
-        if not device or len(device) > 128:
-            self.reply(400, {"ok": False, "error": "device is required"})
-            return
-        if abs(time.time() - ts) > 300:
-            self.reply(400, {"ok": False, "error": "clock skew"})
-            return
-        if not sig or not verify_request_sig(body, sig):
-            self.reply(403, {"ok": False, "error": "bad signature"})
-            return
-
-        connection = database()
-        try:
-            row = connection.execute("SELECT * FROM keys WHERE key = ?", (key,)).fetchone()
-            if row is None:
-                self.reply(404, {"ok": False, "error": "key not found"})
-                return
-            if row["revoked"]:
-                self.reply(403, {"ok": False, "error": "key revoked"})
-                return
-
-            active = connection.execute(
-                "SELECT * FROM activations WHERE key = ? AND device = ?", (key, device)
-            ).fetchone()
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM keys WHERE key = ?", (key,)).fetchone()
+            if row is None: db.rollback(); self.reply(404, {"ok": False, "error": "key not found"}); return
+            if row["revoked"]: db.rollback(); self.reply(403, {"ok": False, "error": "key revoked"}); return
+            active = db.execute("SELECT * FROM activations WHERE key = ? AND device = ?", (key, device)).fetchone()
             if active is None:
-                used = connection.execute(
-                    "SELECT COUNT(*) FROM activations WHERE key = ?", (key,)
-                ).fetchone()[0]
+                used = db.execute("SELECT COUNT(*) FROM activations WHERE key = ?", (key,)).fetchone()[0]
                 if used >= row["max_devices"]:
-                    self.reply(409, {"ok": False, "error": "device limit reached"})
-                    return
-                token = secrets.token_hex(16)
-                now = now_iso()
-                connection.execute(
-                    "INSERT INTO activations VALUES (?, ?, ?, ?, ?, ?)",
-                    (key, device, token, now, now, str(body.get("app", ""))[:32]),
-                )
-                connection.commit()
-                activated_at = now
+                    db.rollback(); self.reply(409, {"ok": False, "error": "device limit reached"}); return
+                token, activated_at = secrets.token_hex(32), now_iso()
+                db.execute("INSERT INTO activations VALUES (?, ?, ?, ?, ?, ?)",
+                           (key, device, token, activated_at, activated_at, str(body.get("app", ""))[:32]))
             else:
-                token = active["token"]
-                activated_at = active["activated_at"]
-                connection.execute(
-                    "UPDATE activations SET last_seen = ? WHERE token = ?",
-                    (now_iso(), token),
-                )
-                connection.commit()
+                token, activated_at = active["token"], active["activated_at"]
+                db.execute("UPDATE activations SET last_seen = ? WHERE token = ?", (now_iso(), token))
+            db.commit()
+        except sqlite3.Error:
+            db.rollback(); self.reply(503, {"ok": False, "error": "database unavailable"}); return
+        finally: db.close()
 
-            dk_raw = bytes.fromhex(str(CONFIG["payload_key"]))
-            session_key = hmac.new(
-                APP_SIGNING_KEY, (token + device).encode(), hashlib.sha256
-            ).digest()
-            dk_enc = bytes(a ^ b for a, b in zip(dk_raw, session_key[:32])).hex()
-
-            expiry = int(time.time()) + 7 * 24 * 60 * 60
-            resp = {
-                "ok": True,
-                "key": key,
-                "token": token,
-                "dk": dk_enc,
-                "exp": expiry,
-                "activated_at": activated_at,
-            }
-            resp["rsig"] = sign_response(resp)
-            self.reply(200, resp)
-        finally:
-            connection.close()
+        payload_key = bytes.fromhex(str(CONFIG["payload_key"]))
+        stream = hmac.new(APP_SIGNING_KEY, (token + device).encode(), hashlib.sha256).digest()
+        encrypted_key = bytes(a ^ b for a, b in zip(payload_key, stream[:32])).hex()
+        response = {"ok": True, "key": key, "token": token, "dk": encrypted_key,
+                    "exp": int(time.time()) + LICENSE_DAYS * 86400, "activated_at": activated_at}
+        response["rsig"] = response_signature(response)
+        self.reply(200, response)
 
     def deactivate_device(self, body: dict) -> None:
-        key = canonical_key(str(body.get("key", "")))
-        device = str(body.get("device", "")).strip()
+        key, device, token, ts = canonical_key(str(body.get("key", ""))), valid_device(body.get("device")), str(body.get("token", "")).strip(), parse_timestamp(body)
+        if key is None or not device or not token: self.reply(400, {"ok": False, "error": "key, device, and token are required"}); return
+        if ts is None: self.reply(400, {"ok": False, "error": "invalid timestamp"}); return
+        if abs(time.time() - ts) > CLOCK_SKEW: self.reply(400, {"ok": False, "error": "clock skew"}); return
+        if not verify_request_sig(body): self.reply(403, {"ok": False, "error": "bad signature"}); return
+        db = database()
         try:
-            ts = int(body.get("ts", 0))
-        except (TypeError, ValueError):
-            self.reply(400, {"ok": False, "error": "invalid timestamp"})
-            return
-        sig = str(body.get("sig", ""))
-        token = str(body.get("token", "")).strip()
-        if key is None or not device or len(device) > 128 or not token:
-            self.reply(400, {"ok": False, "error": "key, device, and token are required"})
-            return
-        if abs(time.time() - ts) > 300:
-            self.reply(400, {"ok": False, "error": "clock skew"})
-            return
-        if not sig or not verify_request_sig(body, sig):
-            self.reply(403, {"ok": False, "error": "bad signature"})
-            return
-        connection = database()
-        try:
-            deleted = connection.execute(
-                "DELETE FROM activations WHERE token = ? AND key = ? AND device = ?",
-                (token, key, device),
-            ).rowcount
-            connection.commit()
-        finally:
-            connection.close()
+            db.execute("BEGIN IMMEDIATE")
+            deleted = db.execute("DELETE FROM activations WHERE token = ? AND key = ? AND device = ?", (token, key, device)).rowcount
+            db.commit()
+        finally: db.close()
         self.reply(200, {"ok": bool(deleted)})
 
     def list_keys(self) -> None:
-        connection = database()
+        db = database()
         try:
-            rows = connection.execute("SELECT * FROM keys ORDER BY created_at DESC").fetchall()
+            rows = db.execute("SELECT * FROM keys ORDER BY created_at DESC").fetchall()
             result = []
             for row in rows:
-                devices = connection.execute(
-                    "SELECT device, token, activated_at, last_seen FROM activations WHERE key = ?",
-                    (row["key"],),
-                ).fetchall()
-                result.append({**dict(row), "devices": [dict(device) for device in devices]})
+                devices = db.execute("SELECT device, activated_at, last_seen, app_version FROM activations WHERE key = ?", (row["key"],)).fetchall()
+                result.append({**dict(row), "devices": [dict(d) for d in devices]})
             self.reply(200, {"ok": True, "keys": result})
-        finally:
-            connection.close()
+        finally: db.close()
 
     def create_keys(self, body: dict) -> None:
-        count = max(1, min(100, int(body.get("count", 1))))
-        max_devices = max(1, min(20, int(body.get("max_devices", CONFIG["max_devices"]))))
-        connection = database()
-        created = []
+        try: count, max_devices = max(1, min(100, int(body.get("count", 1)))), max(1, min(20, int(body.get("max_devices", CONFIG["max_devices"]))))
+        except (TypeError, ValueError): self.reply(400, {"ok": False, "error": "invalid count or max_devices"}); return
+        db, created = database(), []
         try:
+            db.execute("BEGIN IMMEDIATE")
             for _ in range(count):
-                key = make_key()
-                connection.execute(
-                    "INSERT INTO keys VALUES (?, ?, 0, ?)",
-                    (key, now_iso(), max_devices),
-                )
-                created.append(key)
-            connection.commit()
-        finally:
-            connection.close()
+                key = make_key(); db.execute("INSERT INTO keys VALUES (?, ?, 0, ?)", (key, now_iso(), max_devices)); created.append(key)
+            db.commit()
+        finally: db.close()
         self.reply(200, {"ok": True, "keys": created})
 
     def revoke(self, body: dict) -> None:
         key = canonical_key(str(body.get("key", "")))
-        if key is None:
-            self.reply(400, {"ok": False, "error": "invalid key"})
-            return
-        connection = database()
-        try:
-            changed = connection.execute(
-                "UPDATE keys SET revoked = ? WHERE key = ?",
-                (1 if body.get("revoked", True) else 0, key),
-            ).rowcount
-            connection.commit()
-        finally:
-            connection.close()
+        if key is None: self.reply(400, {"ok": False, "error": "invalid key"}); return
+        db = database()
+        try: changed = db.execute("UPDATE keys SET revoked = ? WHERE key = ?", (1 if body.get("revoked", True) else 0, key)).rowcount
+        finally: db.close()
         self.reply(200 if changed else 404, {"ok": bool(changed), "key": key})
+
+    def delete_key(self, body: dict) -> None:
+        key = canonical_key(str(body.get("key", "")))
+        if key is None: self.reply(400, {"ok": False, "error": "invalid key"}); return
+        db = database()
+        try:
+            db.execute("BEGIN IMMEDIATE"); deleted = db.execute("DELETE FROM keys WHERE key = ?", (key,)).rowcount; db.commit()
+        finally: db.close()
+        self.reply(200 if deleted else 404, {"ok": bool(deleted), "key": key})
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8765)
-    args = parser.parse_args()
-    global CONFIG
-    CONFIG = load_config()
-    initialize_database()
+    parser = argparse.ArgumentParser(); parser.add_argument("--host", default="127.0.0.1"); parser.add_argument("--port", type=int, default=8765)
+    args = parser.parse_args(); global CONFIG; CONFIG = load_config(); initialize_database()
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"license server listening at http://{args.host}:{args.port}", flush=True)
-    print(f"admin token loaded from config.json (not shown)", flush=True)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
+    print("admin token loaded from config.json (not shown)", flush=True)
+    try: server.serve_forever()
+    except KeyboardInterrupt: pass
+    finally: server.server_close()
 
 
-if __name__ == "__main__":
-    main()
+if __name__ == "__main__": main()
