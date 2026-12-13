@@ -34,7 +34,7 @@ final class _XLM: ObservableObject {
 
     // MARK: - Show activation prompt (UIAlertController — no SwiftUI)
 
-    func promptActivation() {
+    func promptActivation(onSuccess: (() -> Void)? = nil) {
         guard let scene = UIApplication.shared.connectedScenes
                 .compactMap({ $0 as? UIWindowScene }).first,
               let vc = scene.windows.first(where: \.isKeyWindow)?.rootViewController else {
@@ -65,7 +65,7 @@ final class _XLM: ObservableObject {
             let server = alert?.textFields?[0].text ?? ""
             let key = alert?.textFields?[1].text ?? ""
             print("[hd] alert OK: server=\(server.prefix(30)) key=\(key.count) chars")
-            self?.doActivate(server: server, rawKey: key, presenter: top)
+            self?.doActivate(server: server, rawKey: key, presenter: top, onSuccess: onSuccess)
         }
         alert.addAction(go)
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
@@ -74,7 +74,7 @@ final class _XLM: ObservableObject {
 
     // MARK: - Network activation
 
-    private func doActivate(server: String, rawKey: String, presenter: UIViewController) {
+    private func doActivate(server: String, rawKey: String, presenter: UIViewController, onSuccess: (() -> Void)? = nil) {
         let canon = Self.canonicalize(rawKey)
         guard let canon = canon else {
             Self.showError("Invalid key format", on: presenter)
@@ -164,6 +164,7 @@ final class _XLM: ObservableObject {
                         self?.isExpired = true
                     }
                     print("[hd] Activated OK")
+                    onSuccess?()
 
                     let ok = UIAlertController(title: "Activated ✓", message: "License activated successfully", preferredStyle: .alert)
                     ok.addAction(UIAlertAction(title: "OK", style: .default))

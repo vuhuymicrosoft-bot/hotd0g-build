@@ -3,75 +3,76 @@ import SwiftUI
 import UIKit
 
 struct _XV: View {
-    private let store = _XLM.shared
-
     @State private var activated = _XLM.shared.activated
-    @State private var expired = _XLM.shared.isExpired
     @State private var running = false
     @State private var runResult = ""
 
     var body: some View {
         VStack(spacing: 20) {
-            HStack {
-                Spacer()
-                Button {
-                    store.deactivate()
-                    activated = false
-                    expired = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        store.promptActivation()
+            if activated {
+                HStack {
+                    Spacer()
+                    Button {
+                        _XLM.shared.deactivate()
+                        activated = false
+                        runResult = ""
+                    } label: {
+                        Image(systemName: "arrow.counterclockwise.circle")
+                            .font(.title3)
+                            .foregroundColor(.secondary)
                     }
-                } label: {
-                    Image(systemName: "arrow.counterclockwise.circle")
-                        .font(.title3)
-                        .foregroundColor(.secondary)
+                    .padding()
                 }
-                .padding()
             }
 
             Spacer()
 
-            if !activated {
-                Text("Not activated")
-                    .foregroundColor(.secondary)
-                    .font(.footnote)
-            }
-
-            if expired {
-                Text("License expired")
-                    .foregroundColor(.red)
-                    .font(.footnote)
-            }
-
-            Button {
-                if !activated {
-                    store.promptActivation()
-                    return
-                }
-                running = true
-                runResult = ""
-                Task {
-                    runResult = await replacePayload()
-                    running = false
-                }
-            } label: {
-                HStack(spacing: 12) {
-                    if running {
-                        ProgressView().tint(.white)
-                    } else {
-                        Image(systemName: activated ? "play.fill" : "lock.fill")
+            if activated {
+                Button {
+                    running = true
+                    runResult = ""
+                    Task {
+                        runResult = await replacePayload()
+                        running = false
                     }
-                    Text(running ? "..." : activated ? "Run" : "Activate")
-                        .fontWeight(.semibold)
+                } label: {
+                    HStack(spacing: 12) {
+                        if running {
+                            ProgressView().tint(.white)
+                        } else {
+                            Image(systemName: "play.fill")
+                        }
+                        Text(running ? "..." : "Run")
+                            .fontWeight(.semibold)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(18)
+                    .background(running ? Color.gray : Color.green)
+                    .foregroundColor(.white)
+                    .cornerRadius(14)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(18)
-                .background(activated && !expired && !running ? Color.green : Color.accentColor)
-                .foregroundColor(.white)
-                .cornerRadius(14)
+                .disabled(running)
+                .padding(.horizontal, 40)
+            } else {
+                Image(systemName: "lock.shield.fill")
+                    .font(.system(size: 56))
+                    .foregroundColor(.secondary)
+
+                Button {
+                    _XLM.shared.promptActivation {
+                        activated = true
+                    }
+                } label: {
+                    Text("Activate")
+                        .fontWeight(.semibold)
+                        .frame(maxWidth: .infinity)
+                        .padding(16)
+                        .background(Color.accentColor)
+                        .foregroundColor(.white)
+                        .cornerRadius(14)
+                }
+                .padding(.horizontal, 40)
             }
-            .disabled(running)
-            .padding(.horizontal, 40)
 
             if !runResult.isEmpty {
                 Text(runResult)
@@ -80,10 +81,6 @@ struct _XV: View {
             }
 
             Spacer()
-        }
-        .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in
-            if activated != store.activated { activated = store.activated }
-            if expired != store.isExpired { expired = store.isExpired }
         }
     }
 
