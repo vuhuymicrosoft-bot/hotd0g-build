@@ -162,6 +162,10 @@ final class _XLM: ObservableObject {
                         self?.isExpired = true
                     }
                     print("[hd] Activated OK")
+
+                    let ok = UIAlertController(title: "Activated ✓", message: "License activated successfully", preferredStyle: .alert)
+                    ok.addAction(UIAlertAction(title: "OK", style: .default))
+                    presenter.present(ok, animated: true)
                 }
             }
         }.resume()
