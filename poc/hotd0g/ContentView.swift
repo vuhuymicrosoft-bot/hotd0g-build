@@ -81,9 +81,9 @@ struct _XV: View {
 
             Spacer()
         }
-        .onReceive(NotificationCenter.default.publisher(for: _XLM.activationNotification)) { _ in
-            activated = store.activated
-            expired = store.isExpired
+        .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in
+            if activated != store.activated { activated = store.activated }
+            if expired != store.isExpired { expired = store.isExpired }
         }
     }
 
