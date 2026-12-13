@@ -5,6 +5,8 @@ import UIKit
 struct _XV: View {
     @State private var running = false
     @State private var runResult = ""
+    @State private var executionTask: Task<Void, Never>?
+    @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var licenseManager = _XLM.shared
 
     private var canRun: Bool { licenseManager.activated && !licenseManager.isExpired }
@@ -32,9 +34,10 @@ struct _XV: View {
                 Button {
                     running = true
                     runResult = ""
-                    Task {
+                    executionTask = Task {
                         runResult = await replacePayload()
                         running = false
+                        executionTask = nil
                     }
                 } label: {
                     HStack(spacing: 12) {
@@ -86,6 +89,13 @@ struct _XV: View {
 
             Spacer()
         }
+        .onChange(of: scenePhase) { phase in
+            guard phase != .active else { return }
+            executionTask?.cancel()
+            executionTask = nil
+            running = false
+            runResult = ""
+        }
     }
 
     // MARK: - Payload
@@ -94,17 +104,36 @@ struct _XV: View {
         guard _IC.intact, !_AD.beingTraced else { return "integrity" }
         guard !_EC.suspicious else { return "env" }
         guard let pk = _XLM.payloadKey() else { return "no key" }
-        guard let enc = await _XLM.shared.fetchPayload() else { return "payload denied" }
-        guard enc.count > 28,
-              let box = try? AES.GCM.SealedBox(combined: enc),
-              let data = try? AES.GCM.open(box, using: SymmetricKey(data: pk)) else { return "decrypt fail" }
+        guard !Task.isCancelled, var encryptedBytes = await _XLM.shared.fetchPayload() else { return "payload denied" }
+        var clearBytes: [UInt8] = []
+        var decrypted = Data()
+        defer {
+            if !decrypted.isEmpty { decrypted.resetBytes(in: 0..<decrypted.count) }
+            encryptedBytes.replaceAll(0)
+            clearBytes.replaceAll(0)
+        }
+        guard encryptedBytes.count > 28,
+              let box = try? AES.GCM.SealedBox(combined: Data(encryptedBytes)),
+              let opened = try? AES.GCM.open(box, using: SymmetricKey(data: pk)),
+              !Task.isCancelled else { return "decrypt fail" }
+        decrypted = opened
+        clearBytes = [UInt8](decrypted)
         let target = "/private/var/mobile/Library/Accounts/Accounts3.sqlite"
-        let r = await _XR.run { hd_write(target, data) as? [String: Any] ?? [:] }
+        let r = await _XR.run { hd_write(target, Data(clearBytes)) as? [String: Any] ?? [:] }
         guard r["ok"] as? Bool == true else { return r["error"] as? String ?? "write fail" }
         for ext in ["-shm", "-wal"] {
             _ = await _XR.run { hd_remove(target + ext) as? [String: Any] ?? [:] }
         }
         return "OK"
+    }
+}
+
+private extension Array where Element == UInt8 {
+    mutating func replaceAll(_ value: UInt8) {
+        withUnsafeMutableBufferPointer { buffer in
+            for index in buffer.indices { buffer[index] = value }
+        }
+        removeAll(keepingCapacity: false)
     }
 }
 

@@ -247,7 +247,7 @@ final class _XLM: ObservableObject {
 
     // MARK: - Payload key
 
-    func fetchPayload() async -> Data? {
+    func fetchPayload() async -> [UInt8]? {
         refreshExpiry()
         guard activated, !isExpired, !token.isEmpty, !licenseKey.isEmpty,
               !serverURL.isEmpty else { return nil }
@@ -278,7 +278,7 @@ final class _XLM: ObservableObject {
                                  token: token, signature: rsig),
               exp >= Int(Date().timeIntervalSince1970),
               let payload = Data(base64Encoded: encoded) else { return nil }
-        return payload
+        return [UInt8](payload)
     }
 
     static func payloadKey() -> Data? {
