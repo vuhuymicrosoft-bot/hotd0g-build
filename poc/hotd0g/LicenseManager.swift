@@ -6,9 +6,7 @@ import UIKit
 final class _XLM: ObservableObject {
     static let shared = _XLM()
 
-    @Published var activated = false {
-        didSet { NotificationCenter.default.post(name: _XLM.activationNotification, object: nil) }
-    }
+    @Published var activated = false
     @Published var isExpired = false
 
     private(set) var dk = ""
