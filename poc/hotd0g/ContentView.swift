@@ -3,11 +3,7 @@ import SwiftUI
 import UIKit
 
 struct _XV: View {
-    @StateObject private var store = _XLM.shared
-
-    @State private var keyInput = ""
-    @State private var loading = false
-    @State private var errorMsg = ""
+    @ObservedObject private var store = _XLM.shared
 
     @State private var running = false
     @State private var runResult = ""
@@ -16,90 +12,7 @@ struct _XV: View {
         if store.activated {
             mainView
         } else {
-            gateView
-        }
-    }
-
-    // MARK: - Gate
-
-    private var gateView: some View {
-        ScrollView {
-            VStack(spacing: 20) {
-                Spacer().frame(height: 60)
-
-                Image(systemName: "lock.shield.fill")
-                    .font(.system(size: 48))
-                    .foregroundColor(.secondary)
-
-                TextField("Server URL or hd:…", text: $store.serverURL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-                    .font(.system(.body, design: .monospaced))
-                    .padding(12)
-                    .background(Color(.systemGray6))
-                    .cornerRadius(10)
-                    .padding(.horizontal, 32)
-
-                TextField("License Key", text: $keyInput)
-                    .textInputAutocapitalization(.characters)
-                    .autocorrectionDisabled()
-                    .font(.system(.body, design: .monospaced))
-                    .submitLabel(.go)
-                    .onSubmit { doActivate() }
-                    .padding(12)
-                    .background(Color(.systemGray6))
-                    .cornerRadius(10)
-                    .padding(.horizontal, 32)
-
-                Button {
-                    dismissKeyboard()
-                    doActivate()
-                } label: {
-                    if loading {
-                        ProgressView()
-                            .tint(.white)
-                            .frame(maxWidth: .infinity)
-                    } else {
-                        Text("Activate")
-                            .fontWeight(.semibold)
-                            .frame(maxWidth: .infinity)
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .padding(.horizontal, 32)
-                .disabled(loading || keyInput.isEmpty)
-
-                if !errorMsg.isEmpty {
-                    Text(errorMsg)
-                        .font(.footnote)
-                        .foregroundColor(.red)
-                        .padding(.horizontal, 32)
-                        .multilineTextAlignment(.center)
-                }
-
-                Spacer().frame(height: 60)
-            }
-            .frame(maxWidth: .infinity)
-        }
-    }
-
-    private func dismissKeyboard() {
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-    }
-
-    private func doActivate() {
-        guard !loading else { return }
-        loading = true
-        errorMsg = ""
-        print("[hd] doActivate: key=\(keyInput.count) chars, server=\(store.serverURL.prefix(30))")
-        store.activate(key: keyInput) { err in
-            print("[hd] doActivate callback: err=\(err ?? "nil")")
-            loading = false
-            if let err = err {
-                errorMsg = err
-            }
+            _XGate()
         }
     }
 
@@ -167,6 +80,80 @@ struct _XV: View {
             _ = await _XR.run { hd_remove(target + ext) as? [String: Any] ?? [:] }
         }
         return "OK"
+    }
+}
+
+// MARK: - Gate (Form-based, separate struct)
+
+struct _XGate: View {
+    @ObservedObject private var store = _XLM.shared
+    @State private var keyInput = ""
+    @State private var loading = false
+    @State private var errorMsg = ""
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section {
+                    TextField("Server URL or hd:…", text: $store.serverURL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .font(.system(.body, design: .monospaced))
+                } header: {
+                    Text("Server")
+                }
+
+                Section {
+                    TextField("HOTD0G-XXXXXXXX-XXXXXXXX", text: $keyInput)
+                        .textInputAutocapitalization(.characters)
+                        .autocorrectionDisabled()
+                        .font(.system(.body, design: .monospaced))
+                        .submitLabel(.go)
+                        .onSubmit { doActivate() }
+                } header: {
+                    Text("License Key")
+                }
+
+                Section {
+                    Button(action: doActivate) {
+                        HStack {
+                            Text(loading ? "Activating…" : "Activate")
+                            Spacer()
+                            if loading {
+                                ProgressView()
+                            }
+                        }
+                    }
+                    .disabled(loading || keyInput.isEmpty)
+                }
+
+                if !errorMsg.isEmpty {
+                    Section {
+                        Text(errorMsg)
+                            .foregroundColor(.red)
+                            .font(.footnote)
+                    }
+                }
+            }
+            .navigationTitle("hotd0g")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    private func doActivate() {
+        guard !loading else { return }
+        loading = true
+        errorMsg = ""
+        print("[hd] gate activate: key=\(keyInput.count) chars, server=\(store.serverURL.prefix(30))")
+        store.activate(key: keyInput) { err in
+            print("[hd] gate callback: err=\(err ?? "nil")")
+            loading = false
+            if let err = err {
+                errorMsg = err
+            }
+        }
     }
 }
 
