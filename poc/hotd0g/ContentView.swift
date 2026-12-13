@@ -83,7 +83,7 @@ struct _XV: View {
     }
 }
 
-// MARK: - Gate (Form-based, separate struct)
+// MARK: - Gate (UIKit TextField to bypass SwiftUI autofill ghost)
 
 struct _XGate: View {
     @ObservedObject private var store = _XLM.shared
@@ -94,22 +94,17 @@ struct _XGate: View {
         NavigationView {
             Form {
                 Section {
-                    TextField("Server URL or hd:…", text: $store.serverURL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                        .font(.system(.body, design: .monospaced))
+                    _HdField(text: $store.serverURL, placeholder: "Server URL or hd:…",
+                             capitalize: false, keyboard: .URL)
+                        .frame(height: 36)
                 } header: {
                     Text("Server")
                 }
 
                 Section {
-                    TextField("HOTD0G-XXXXXXXX-XXXXXXXX", text: $store.keyDraft)
-                        .textInputAutocapitalization(.characters)
-                        .autocorrectionDisabled()
-                        .font(.system(.body, design: .monospaced))
-                        .submitLabel(.go)
-                        .onSubmit { doActivate() }
+                    _HdField(text: $store.keyDraft, placeholder: "HOTD0G-XXXXXXXX-XXXXXXXX",
+                             capitalize: true, keyboard: .asciiCapable, onReturn: doActivate)
+                        .frame(height: 36)
                 } header: {
                     Text("License Key")
                 }
@@ -162,6 +157,56 @@ struct _XGate: View {
             if let err = err {
                 errorMsg = err
             }
+        }
+    }
+}
+
+// MARK: - UIKit TextField wrapper
+
+struct _HdField: UIViewRepresentable {
+    @Binding var text: String
+    var placeholder: String
+    var capitalize: Bool
+    var keyboard: UIKeyboardType = .default
+    var onReturn: (() -> Void)?
+
+    func makeUIView(context: Context) -> UITextField {
+        let tf = UITextField()
+        tf.placeholder = placeholder
+        tf.font = .monospacedSystemFont(ofSize: 16, weight: .regular)
+        tf.autocorrectionType = .no
+        tf.spellCheckingType = .no
+        tf.smartQuotesType = .no
+        tf.smartDashesType = .no
+        tf.autocapitalizationType = capitalize ? .allCharacters : .none
+        tf.keyboardType = keyboard
+        tf.returnKeyType = .go
+        tf.textContentType = .none
+        tf.text = text
+        tf.delegate = context.coordinator
+        tf.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
+        return tf
+    }
+
+    func updateUIView(_ tf: UITextField, context: Context) {
+        if tf.text != text { tf.text = text }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        let parent: _HdField
+        init(_ parent: _HdField) { self.parent = parent }
+
+        @objc func changed(_ tf: UITextField) {
+            let val = tf.text ?? ""
+            print("[hd] field changed: '\(val.prefix(8))…' (\(val.count) chars)")
+            parent.text = val
+        }
+
+        func textFieldShouldReturn(_ tf: UITextField) -> Bool {
+            parent.onReturn?()
+            return true
         }
     }
 }
