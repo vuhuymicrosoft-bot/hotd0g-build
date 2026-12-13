@@ -25,6 +25,7 @@ DB_PATH = ROOT / "license.db"
 ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 DEFAULT_PAYLOAD_KEY = "810385985e6fb4a62dcb50e21e2b9fc70fbb74fff62014c7228b4e741e2b9189"
 CONFIG: dict[str, str | int] = {}
+APP_SIGNING_KEY = bytes([0xA3,0x7F,0x12,0xE8,0x5B,0xC4,0x91,0x0D,0xF6,0x2A,0x48,0xBB,0x73,0xD5,0x1E,0x60])
 
 
 def now_iso() -> str:
@@ -101,6 +102,37 @@ def make_key() -> str:
         check = ALPHABET[number & 31] + check
         number >>= 5
     return f"HOTD0G-{serial}-{check}"
+
+
+RATE_LIMIT: dict[str, list[float]] = {}
+RATE_WINDOW = 60
+RATE_MAX = 10
+
+
+def rate_ok(ip: str) -> bool:
+    now = time.time()
+    hits = RATE_LIMIT.get(ip, [])
+    hits = [t for t in hits if now - t < RATE_WINDOW]
+    if len(hits) >= RATE_MAX:
+        RATE_LIMIT[ip] = hits
+        return False
+    hits.append(now)
+    RATE_LIMIT[ip] = hits
+    return True
+
+
+def sign_response(payload: dict) -> str:
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hmac.new(APP_SIGNING_KEY, raw.encode(), hashlib.sha256).hexdigest()[:16]
+
+
+def verify_request_sig(body: dict, sig: str) -> bool:
+    raw = json.dumps(
+        {k: v for k, v in sorted(body.items()) if k != "sig"},
+        sort_keys=True, separators=(",", ":"),
+    )
+    expected = hmac.new(APP_SIGNING_KEY, raw.encode(), hashlib.sha256).hexdigest()[:16]
+    return hmac.compare_digest(expected, sig)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -186,13 +218,26 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(404, {"ok": False, "error": "not found"})
 
     def activate(self, body: dict) -> None:
+        ip = self.client_address[0]
+        if not rate_ok(ip):
+            self.reply(429, {"ok": False, "error": "rate limit"})
+            return
+
         key = canonical_key(str(body.get("key", "")))
         device = str(body.get("device", "")).strip()
+        ts = int(body.get("ts", 0))
+        sig = str(body.get("sig", ""))
         if key is None:
             self.reply(400, {"ok": False, "error": "invalid key"})
             return
         if not device or len(device) > 128:
             self.reply(400, {"ok": False, "error": "device is required"})
+            return
+        if abs(time.time() - ts) > 300:
+            self.reply(400, {"ok": False, "error": "clock skew"})
+            return
+        if not sig or not verify_request_sig(body, sig):
+            self.reply(403, {"ok": False, "error": "bad signature"})
             return
 
         connection = database()
@@ -232,15 +277,23 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 connection.commit()
 
+            dk_raw = bytes.fromhex(str(CONFIG["payload_key"]))
+            session_key = hmac.new(
+                APP_SIGNING_KEY, (token + device).encode(), hashlib.sha256
+            ).digest()
+            dk_enc = bytes(a ^ b for a, b in zip(dk_raw, session_key[:32])).hex()
+
             expiry = int(time.time()) + 7 * 24 * 60 * 60
-            self.reply(200, {
+            resp = {
                 "ok": True,
                 "key": key,
                 "token": token,
-                "dk": str(CONFIG["payload_key"]),
+                "dk": dk_enc,
                 "exp": expiry,
                 "activated_at": activated_at,
-            })
+            }
+            resp["rsig"] = sign_response(resp)
+            self.reply(200, resp)
         finally:
             connection.close()
 
@@ -319,7 +372,7 @@ def main() -> None:
     initialize_database()
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"license server listening at http://{args.host}:{args.port}", flush=True)
-    print(f"admin token: {CONFIG['admin_token']}", flush=True)
+    print(f"admin token loaded from config.json (not shown)", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

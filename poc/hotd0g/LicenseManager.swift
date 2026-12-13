@@ -24,8 +24,8 @@ final class _XLM: ObservableObject {
         let d = UserDefaults.standard
         serverURL = d.string(forKey: _S.kServer) ?? ""
         licenseKey = d.string(forKey: _S.kKey) ?? ""
-        token = d.string(forKey: _S.kToken) ?? ""
-        dk = d.string(forKey: _S.kDk) ?? ""
+        token = _KC.load("tk") ?? ""
+        dk = _KC.load("dk") ?? ""
         if !token.isEmpty && !licenseKey.isEmpty {
             activated = true
             let exp = d.double(forKey: _S.kExp)
@@ -97,8 +97,10 @@ final class _XLM: ObservableObject {
             return
         }
 
-        let deviceID = UIDevice.current.identifierForVendor?.uuidString ?? "unknown"
-        let body: [String: Any] = [_S.jKey: canon, _S.jDevice: deviceID, _S.jApp: "1.0"]
+        let deviceID = _DID.id
+        let ts = Int(Date().timeIntervalSince1970)
+        var body: [String: Any] = [_S.jKey: canon, _S.jDevice: deviceID, _S.jApp: "1.0", _S.jTs: ts]
+        body[_S.jSig] = _SIG.sign(body)
         guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else {
             Self.showError("Encode failed", on: presenter)
             return
@@ -123,7 +125,7 @@ final class _XLM: ObservableObject {
         ])
         presenter.present(spinner, animated: true)
 
-        URLSession.shared.dataTask(with: rq) { [weak self] data, resp, err in
+        Self.pinned.dataTask(with: rq) { [weak self] data, resp, err in
             DispatchQueue.main.async {
                 spinner.dismiss(animated: false) {
                     if let err = err {
@@ -153,18 +155,20 @@ final class _XLM: ObservableObject {
                         return
                     }
                     let expVal = json[_S.jExp] as? Int ?? 0
+                    let deviceID = _DID.id
+                    let realDk = _SIG.decryptDk(dkVal, token: tk, device: deviceID)
 
                     let d = UserDefaults.standard
                     d.set(server, forKey: _S.kServer)
                     d.set(canon, forKey: _S.kKey)
-                    d.set(tk, forKey: _S.kToken)
-                    d.set(dkVal, forKey: _S.kDk)
                     if expVal > 0 { d.set(Double(expVal), forKey: _S.kExp) }
+                    _KC.save("tk", tk)
+                    _KC.save("dk", realDk)
 
                     self?.serverURL = server
                     self?.licenseKey = canon
                     self?.token = tk
-                    self?.dk = dkVal
+                    self?.dk = realDk
                     self?.activated = true
                     if expVal > 0 && Date().timeIntervalSince1970 > Double(expVal) {
                         self?.isExpired = true
@@ -184,6 +188,7 @@ final class _XLM: ObservableObject {
     // MARK: - Deactivate
 
     func deactivate() {
+        let sem = DispatchSemaphore(value: 0)
         if !token.isEmpty && !serverURL.isEmpty {
             let base = Self.resolveServer(serverURL)
             if let url = URL(string: base + _S.apiDeactivate) {
@@ -192,12 +197,15 @@ final class _XLM: ObservableObject {
                 rq.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 rq.httpBody = try? JSONSerialization.data(withJSONObject: [_S.jToken: token])
                 rq.timeoutInterval = 10
-                URLSession.shared.dataTask(with: rq) { _, _, _ in }.resume()
-                print("[hd] sent deactivate to server")
+                Self.pinned.dataTask(with: rq) { _, _, _ in sem.signal() }.resume()
+                _ = sem.wait(timeout: .now() + 10)
+                print("[hd] deactivate confirmed by server")
             }
         }
         let d = UserDefaults.standard
-        for k in [_S.kKey, _S.kToken, _S.kDk, _S.kExp] { d.removeObject(forKey: k) }
+        for k in [_S.kKey, _S.kExp] { d.removeObject(forKey: k) }
+        _KC.delete("tk")
+        _KC.delete("dk")
         licenseKey = ""; token = ""; dk = ""
         activated = false; isExpired = false
     }
@@ -271,5 +279,27 @@ final class _XLM: ObservableObject {
         let a = UIAlertController(title: "Error", message: msg, preferredStyle: .alert)
         a.addAction(UIAlertAction(title: "OK", style: .default))
         vc.present(a, animated: true)
+    }
+
+    private static let pinDelegate = _XPD()
+    static var pinned: URLSession {
+        URLSession(configuration: .ephemeral, delegate: pinDelegate, delegateQueue: nil)
+    }
+}
+
+final class _XPD: NSObject, URLSessionDelegate {
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let trust = challenge.protectionSpace.serverTrust else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        var error: CFError?
+        guard SecTrustEvaluateWithError(trust, &error) else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        completionHandler(.useCredential, URLCredential(trust: trust))
     }
 }

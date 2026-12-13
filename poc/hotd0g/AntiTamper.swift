@@ -1,11 +1,12 @@
 import CryptoKit
 import Foundation
 import MachO
+import Security
 
 // MARK: - String obfuscation (compile-time XOR, runtime decode)
 
 enum _S {
-    private static func d(_ b: [UInt8], _ k: UInt8) -> String {
+    static func d(_ b: [UInt8], _ k: UInt8) -> String {
         String(b.map { Character(UnicodeScalar($0 ^ k)) })
     }
 
@@ -29,6 +30,8 @@ enum _S {
     static var jDevice: String { d([0x15,0x14,0x07,0x18,0x12,0x14], 0x71) }
     static var jApp: String   { d([0x10,0x01,0x01], 0x71) }
     static var jExp: String   { d([0x14,0x09,0x01], 0x71) }
+    static var jTs: String    { d([0x05,0x02], 0x71) }
+    static var jSig: String   { d([0x02,0x18,0x16], 0x71) }
 }
 
 // MARK: - Anti-debug
@@ -87,6 +90,107 @@ enum _IC {
             cmdPtr += Int(cmd.pointee.cmdsize)
         }
         return nil
+    }
+}
+
+// MARK: - Keychain
+
+enum _KC {
+    private static func svc() -> String { _S.d([0x5f,0x53,0x51,0x12,0x4b,0x4d,0x48,0x59,0x5d,0x51,0x4f,0x12,0x54,0x53,0x48,0x58,0x0c,0x5b], 0x3C) }
+
+    static func save(_ key: String, _ value: String) {
+        let data = Data(value.utf8)
+        let q: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: svc(),
+            kSecAttrAccount as String: key,
+        ]
+        SecItemDelete(q as CFDictionary)
+        var add = q
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(add as CFDictionary, nil)
+    }
+
+    static func load(_ key: String) -> String? {
+        let q: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: svc(),
+            kSecAttrAccount as String: key,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var ref: AnyObject?
+        guard SecItemCopyMatching(q as CFDictionary, &ref) == errSecSuccess,
+              let data = ref as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func delete(_ key: String) {
+        let q: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: svc(),
+            kSecAttrAccount as String: key,
+        ]
+        SecItemDelete(q as CFDictionary)
+    }
+}
+
+// MARK: - Persistent device ID (survives reinstall)
+
+enum _DID {
+    private static let acct = "hd_did"
+
+    static var id: String {
+        if let saved = _KC.load(acct) { return saved }
+        let fresh = UUID().uuidString
+        _KC.save(acct, fresh)
+        return fresh
+    }
+}
+
+// MARK: - HMAC request signing
+
+enum _SIG {
+    private static let secret: [UInt8] = [
+        0xA3,0x7F,0x12,0xE8,0x5B,0xC4,0x91,0x0D,
+        0xF6,0x2A,0x48,0xBB,0x73,0xD5,0x1E,0x60
+    ]
+
+    static func sign(_ body: [String: Any]) -> String {
+        let filtered = body.filter { $0.key != "sig" }
+        let sorted = filtered.sorted { $0.key < $1.key }
+        var parts = [String]()
+        for (k, v) in sorted {
+            let vs: String
+            if let s = v as? String { vs = "\"\(s)\"" }
+            else if let n = v as? Int { vs = "\(n)" }
+            else { vs = "\"\(v)\"" }
+            parts.append("\"\(k)\":\(vs)")
+        }
+        let raw = "{\(parts.joined(separator: ","))}"
+        let key = SymmetricKey(data: Data(secret))
+        let mac = HMAC<SHA256>.authenticationCode(for: Data(raw.utf8), using: key)
+        return Data(mac).prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func decryptDk(_ enc: String, token: String, device: String) -> String {
+        guard enc.count == 64 else { return enc }
+        let key = SymmetricKey(data: Data(secret))
+        let mac = HMAC<SHA256>.authenticationCode(
+            for: Data((token + device).utf8), using: key
+        )
+        let sessionKey = Data(mac)
+        var encBytes = [UInt8]()
+        var idx = enc.startIndex
+        while idx < enc.endIndex {
+            guard let end = enc.index(idx, offsetBy: 2, limitedBy: enc.endIndex),
+                  let b = UInt8(enc[idx..<end], radix: 16) else { return enc }
+            encBytes.append(b)
+            idx = end
+        }
+        let dec = zip(encBytes, sessionKey.prefix(32)).map { $0 ^ $1 }
+        return dec.map { String(format: "%02x", $0) }.joined()
     }
 }
 
