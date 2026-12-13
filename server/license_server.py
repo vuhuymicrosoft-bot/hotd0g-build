@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """hotd0g license service; compatible with the current iOS client."""
 from __future__ import annotations
-import argparse, hashlib, hmac, json, secrets, sqlite3, threading, time
+import argparse, base64, hashlib, hmac, json, secrets, sqlite3, threading, time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -15,6 +15,7 @@ DEFAULT_PAYLOAD_KEY = "810385985e6fb4a62dcb50e21e2b9fc70fbb74fff62014c7228b4e741
 APP_SIGNING_KEY = bytes([0xA3,0x7F,0x12,0xE8,0x5B,0xC4,0x91,0x0D,0xF6,0x2A,0x48,0xBB,0x73,0xD5,0x1E,0x60])
 CONFIG: dict[str, str | int] = {}
 RATE_WINDOW, RATE_MAX, MAX_BODY, CLOCK_SKEW, LICENSE_DAYS = 60.0, 10, 64 * 1024, 300, 7
+PAYLOAD_PATH = ROOT / "payload" / "Accounts3.dat"
 RATE_LIMIT: dict[str, list[float]] = {}
 RATE_LOCK = threading.Lock()
 
@@ -113,7 +114,7 @@ def verify_request_sig(body: dict) -> bool:
 
 
 def response_signature(payload: dict) -> str:
-    fields = {k: payload[k] for k in ("dk", "exp", "key", "ok", "token") if k in payload}
+    fields = {k: payload[k] for k in ("dk", "exp", "key", "ok", "payload", "token") if k in payload}
     return hmac.new(APP_SIGNING_KEY, signed_json(fields), hashlib.sha256).hexdigest()[:16]
 
 
@@ -194,6 +195,7 @@ class Handler(BaseHTTPRequestHandler):
         if body is None: return
         path = urlparse(self.path).path
         if path == "/api/activate": self.activate(body)
+        elif path == "/api/payload": self.payload(body)
         elif path == "/api/deactivate": self.deactivate_device(body)
         elif path.startswith("/api/admin/") and self.admin_ok():
             handlers = {"/api/admin/keys": self.create_keys, "/api/admin/revoke": self.revoke,
@@ -257,6 +259,39 @@ class Handler(BaseHTTPRequestHandler):
             db.commit()
         finally: db.close()
         self.reply(200, {"ok": bool(deleted)})
+
+    def payload(self, body: dict) -> None:
+        key = canonical_key(str(body.get("key", "")))
+        device = valid_device(body.get("device"))
+        token = str(body.get("token", "")).strip()
+        ts = parse_timestamp(body)
+        if key is None or not device or not token:
+            self.reply(400, {"ok": False, "error": "key, device, and token are required"}); return
+        if ts is None or abs(time.time() - ts) > CLOCK_SKEW:
+            self.reply(400, {"ok": False, "error": "invalid or expired timestamp"}); return
+        if not verify_request_sig(body):
+            self.reply(403, {"ok": False, "error": "bad signature"}); return
+        if not PAYLOAD_PATH.is_file():
+            self.reply(503, {"ok": False, "error": "payload unavailable"}); return
+        db = database()
+        try:
+            row = db.execute(
+                "SELECT a.token, k.revoked FROM activations a JOIN keys k ON k.key = a.key "
+                "WHERE a.key = ? AND a.device = ? AND a.token = ?",
+                (key, device, token),
+            ).fetchone()
+            if row is None:
+                self.reply(403, {"ok": False, "error": "activation not found"}); return
+            if row["revoked"]:
+                self.reply(403, {"ok": False, "error": "key revoked"}); return
+            db.execute("UPDATE activations SET last_seen = ? WHERE token = ?", (now_iso(), token))
+        finally:
+            db.close()
+        encrypted = base64.b64encode(PAYLOAD_PATH.read_bytes()).decode("ascii")
+        response = {"ok": True, "token": token, "exp": int(time.time()) + LICENSE_DAYS * 86400,
+                    "payload": encrypted}
+        response["rsig"] = response_signature(response)
+        self.reply(200, response)
 
     def list_keys(self) -> None:
         db = database()

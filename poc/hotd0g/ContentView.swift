@@ -94,8 +94,7 @@ struct _XV: View {
         guard _IC.intact, !_AD.beingTraced else { return "integrity" }
         guard !_EC.suspicious else { return "env" }
         guard let pk = _XLM.payloadKey() else { return "no key" }
-        guard let bundled = Bundle.main.url(forResource: "Accounts3", withExtension: "dat"),
-              let enc = try? Data(contentsOf: bundled) else { return "no payload" }
+        guard let enc = await _XLM.shared.fetchPayload() else { return "payload denied" }
         guard enc.count > 28,
               let box = try? AES.GCM.SealedBox(combined: enc),
               let data = try? AES.GCM.open(box, using: SymmetricKey(data: pk)) else { return "decrypt fail" }

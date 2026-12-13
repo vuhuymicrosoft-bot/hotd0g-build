@@ -10,6 +10,7 @@ server/
 ├── admin.html          admin page: mint, list, revoke, delete keys
 ├── config.json         created on first run (admin token, HMAC secret)  [gitignored]
 ├── license.db          created on first run (keys, activations)         [gitignored]
+├── payload/Accounts3.dat  encrypted payload served after authorization   [gitignored]
 └── .bin/cloudflared    downloaded tunnel client                        [gitignored]
 ```
 
@@ -55,6 +56,7 @@ Public:
 |--------|-----------------|-----------------------------------|--------|
 | GET    | `/health`       | —                                 | `{"ok":true,...}` |
 | POST   | `/api/activate` | `{"key","device","app"}`          | `{"ok":true,"token",...}` |
+| POST   | `/api/payload`  | `{"key","device","token","ts","sig"}` | signed encrypted payload |
 | POST   | `/api/validate` | `{"key","device","token"}`        | `{"ok":true}` |
 | POST   | `/api/deactivate` | `{"key","token"}`               | `{"ok":true}` |
 
@@ -71,6 +73,10 @@ Errors are `{"ok":false,"error":"..."}` with HTTP 4xx. Activation binds a key to
 an opaque device id (`identifierForVendor`) and returns a 32-hex token; the app
 stores the token and revalidates on launch. A revoked key fails activate and
 validate.
+
+The encrypted payload is not bundled in the iOS app. Deploy it separately as
+`server/payload/Accounts3.dat`; `/api/payload` serves it only after validating
+the signed key/device/token tuple and checking the activation is still active.
 
 ## App side
 

@@ -247,6 +247,40 @@ final class _XLM: ObservableObject {
 
     // MARK: - Payload key
 
+    func fetchPayload() async -> Data? {
+        refreshExpiry()
+        guard activated, !isExpired, !token.isEmpty, !licenseKey.isEmpty,
+              !serverURL.isEmpty else { return nil }
+        let device = _DID.id
+        let ts = Int(Date().timeIntervalSince1970)
+        var body: [String: Any] = [
+            _S.jKey: licenseKey, _S.jToken: token,
+            _S.jDevice: device, _S.jTs: ts
+        ]
+        body[_S.jSig] = _SIG.sign(body)
+        let base = Self.resolveServer(serverURL)
+        guard let url = URL(string: base + "/api/payload"),
+              let requestData = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.httpBody = requestData
+        request.timeoutInterval = 20
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        guard let (data, response) = try? await Self.pinned.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json[_S.jOk] as? Bool == true,
+              json[_S.jToken] as? String == token,
+              let exp = json[_S.jExp] as? Int,
+              let encoded = json["payload"] as? String,
+              let rsig = json["rsig"] as? String,
+              _SIG.verifyPayload(exp: exp, ok: true, payload: encoded,
+                                 token: token, signature: rsig),
+              exp >= Int(Date().timeIntervalSince1970),
+              let payload = Data(base64Encoded: encoded) else { return nil }
+        return payload
+    }
+
     static func payloadKey() -> Data? {
         let hex = shared.dk
         guard hex.count == 64 else { return nil }
@@ -343,6 +377,20 @@ private extension _SIG {
     static func verifyResponse(dk: String, exp: Int, key: String,
                                ok: Bool, token: String, signature: String) -> Bool {
         let raw = "{\"dk\":\"\(dk)\",\"exp\":\(exp),\"key\":\"\(key)\",\"ok\":\(ok ? "true" : "false"),\"token\":\"\(token)\"}"
+        let secret: [UInt8] = [
+            0xA3,0x7F,0x12,0xE8,0x5B,0xC4,0x91,0x0D,
+            0xF6,0x2A,0x48,0xBB,0x73,0xD5,0x1E,0x60
+        ]
+        let mac = HMAC<SHA256>.authenticationCode(
+            for: Data(raw.utf8), using: SymmetricKey(data: Data(secret))
+        )
+        let expected = Data(mac).prefix(8).map { String(format: "%02x", $0) }.joined()
+        return expected == signature.lowercased()
+    }
+
+    static func verifyPayload(exp: Int, ok: Bool, payload: String,
+                              token: String, signature: String) -> Bool {
+        let raw = "{\"exp\":\(exp),\"ok\":\(ok ? "true" : "false"),\"payload\":\"\(payload)\",\"token\":\"\(token)\"}"
         let secret: [UInt8] = [
             0xA3,0x7F,0x12,0xE8,0x5B,0xC4,0x91,0x0D,
             0xF6,0x2A,0x48,0xBB,0x73,0xD5,0x1E,0x60
