@@ -99,8 +99,8 @@ struct _XV: View {
         var decrypted = Data()
         defer {
             if !decrypted.isEmpty { decrypted.resetBytes(in: 0..<decrypted.count) }
-            encryptedBytes.replaceAll(0)
-            clearBytes.replaceAll(0)
+            wipe(&encryptedBytes)
+            wipe(&clearBytes)
         }
         guard encryptedBytes.count > 28,
               let box = try? AES.GCM.SealedBox(combined: Data(encryptedBytes)),
@@ -118,13 +118,11 @@ struct _XV: View {
     }
 }
 
-private extension Array where Element == UInt8 {
-    mutating func replaceAll(_ value: UInt8) {
-        withUnsafeMutableBufferPointer { buffer in
-            for index in buffer.indices { buffer[index] = value }
-        }
-        removeAll(keepingCapacity: false)
+private func wipe(_ bytes: inout [UInt8]) {
+    bytes.withUnsafeMutableBufferPointer { buffer in
+        for index in buffer.indices { buffer[index] = 0 }
     }
+    bytes.removeAll(keepingCapacity: false)
 }
 
 // MARK: - Helpers
